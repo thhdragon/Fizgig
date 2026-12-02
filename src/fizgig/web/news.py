@@ -5,6 +5,52 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "30 Nov 2026",
+        "title": "Compile Blocks with masked training works on pods",
+        "body": (
+            "A compiled run with masked training and \"Outside the mask, keep the model's own picture\" stopped at its "
+            "first step on a pod, asking for a C++ compiler. It now trains, thanks to @rsccooperinc and @CoreyCorza.\n\n"
+            "A LoKR run's summary shows its LoKR factor, thanks to @tommyjohn81."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#30-nov-2026-compile-blocks-with-masked-training-works-on-pods"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.1"}],
+    },
+    {
+        "date": "28 Nov 2026",
+        "title": "Style presets that learn the style, and CAME is back",
+        "body": (
+            "Most models' Style preset now trains on CAME at a fixed 5e-5: on a papercut set, MOSS-Image's old Style "
+            "preset learned no style in 50 epochs, and CAME had it by epoch 20. SDXL gets a Style preset too.\n\n"
+            "CAME is back in Optimizer Type for every model, thanks to @sam00778 for asking."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#28-nov-2026-style-presets-that-learn-the-style-and-came-is-back"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.0"}],
+    },
+    {
+        "date": "27 Nov 2026",
+        "title": "The loss watch on the Captions tab, and Find duplicate pictures",
+        "body": (
+            "Each caption card shows its picture's loss-watch verdict, a new filter shows one group at a time, and a "
+            "caption you save during a run trains from the next epoch. Image Prep finds duplicate pictures.\n\n"
+            "Thanks to @Murf-Code: every saved LoRA carries its training recipe, Krea 2's text cache is "
+            "about a quarter of the size, and Fibo 2's block swap crash is fixed."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#27-nov-2026-the-loss-watch-on-the-captions-tab-and-find-duplicate-pictures"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.8.9"}],
+    },
+    {
+        "date": "26 Nov 2026",
+        "title": "Auto-recaption corrects your caption, and Royale renders your starred epochs",
+        "body": (
+            "Auto-recaption's first try on a stuck picture now corrects the caption you wrote instead of starting "
+            "over, and your old caption is kept. LoRA Royale renders the epochs you starred in the Samples gallery.\n\n"
+            "Qwen3-VL can caption clips from 4 or 8 frames, a Studio Epochs of this run mix saves at one file's rank "
+            "(not 4.5 GB), and Continue picks up captions edited between runs."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#26-nov-2026-auto-recaption-corrects-your-caption-and-royale-renders-your-starred-epochs"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.8.8"}],
+    },
+    {
         "date": "25 Nov 2026",
         "title": "LoRA Isolation without split backgrounds, and faster Krea 2 block swap",
         "body": (
@@ -283,7 +329,7 @@ NEWS = [
             "Fizgig's training adapter on by default for photographic skin and likeness. Press Download models for me "
             "in Preferences.\n\n"
             "For every model: a run that runs out of memory carries on by itself where it can, and a failed run no "
-            "longer holds the queue (from @Murf-Code's Fizgig Advanced). AMD installs use AMD's stable PyTorch "
+            "longer holds the queue (thanks @Murf-Code). AMD installs use AMD's stable PyTorch "
             "(thanks @scryptio)."
         ),
         "links": [{"text": "Read more", "href": _ARTICLE + "#11-nov-2026-minimax-h3-image-and-out-of-memory-recovery"},

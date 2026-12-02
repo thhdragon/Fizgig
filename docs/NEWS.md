@@ -1,5 +1,41 @@
 # Fizgig news
 
+## 30 Nov 2026: Compile Blocks with masked training works on pods
+
+**Masked runs compile on pods again.** With masked training and "Outside the mask, keep the model's own picture" on, a compiled run on a pod stopped at its first step asking for a C++ compiler. It now trains, with every compiled step on the GPU. Thanks to @rsccooperinc and @CoreyCorza, whose log found it.
+
+**A LoKR run's summary shows its LoKR factor** instead of the rank and alpha boxes it doesn't use. Thanks to @tommyjohn81.
+
+[Fizgig v9.9.1 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.1)
+
+## 28 Nov 2026: Style presets that learn the style, and CAME is back
+
+**Style presets now learn the style.** Most models' Style preset trains on CAME at a fixed 5e-5. On an 8-picture papercut set, MOSS-Image's old Style preset learned no style in 50 epochs; CAME had it by epoch 20, and it learned the style on MOSS-Image, Anima, Qwen Image 2.1, Flux 3, Krea 2, Z-Image Turbo and both MiniMax H3 models. SDXL gets a Style preset of its own.
+
+**CAME is back.** It's in Optimizer Type for every model, with Adafactor's small memory use, and Fizgig carries its own copy, so there's nothing extra to install. Thanks to @sam00778 for asking.
+
+[Fizgig v9.9.0 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.0)
+
+## 27 Nov 2026: The loss watch on the Captions tab, and Find duplicate pictures
+
+**See what the loss watch thinks, where you edit captions.** Each caption card shows its picture's verdict (stuck, learning, easy...) as a small pill, a new filter shows one group at a time, and a caption you save during a run trains from the next epoch.
+
+**Find duplicate pictures.** A new Image Prep card finds copies, resized versions and near-identical frames, so no picture trains twice as often as it should. You choose what goes; nothing is deleted.
+
+**Thanks to @Murf-Code:** every saved LoRA now carries its training recipe in its metadata, Krea 2's text cache is about a quarter of the size, Fibo 2's block swap crash is fixed, and the sidebar's groups fold away.
+
+[Fizgig v9.8.9 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.9)
+
+## 26 Nov 2026: Auto-recaption corrects your caption, and Royale renders your starred epochs
+
+**Auto-recaption keeps your words.** Its first try on a stuck picture now corrects the caption you wrote, changing only what the picture doesn't show, instead of starting over. Your old caption is kept and one click puts it back.
+
+**Starred epochs and clip captions.** LoRA Royale renders the epochs you starred in the Samples gallery, in the crossfade and the comparison sheet. For clip models, Qwen3-VL can caption from 4 or 8 frames of each clip, so it sees what happens over it.
+
+**Smaller Studio saves, and fixes.** An Epochs of this run mix saves at one file's rank instead of every file's added together (4.5 GB down to one LoRA's size). Continue picks up captions edited between runs, and each Studio pane says when it's rendering.
+
+[Fizgig v9.8.8 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.8)
+
 ## 25 Nov 2026: LoRA Isolation without split backgrounds, and faster Krea 2 block swap
 
 **LoRA Isolation keeps two subjects in one scene.** The side-by-side pictures it trains on no longer teach a background split down the middle: the stranger's half is masked and their captions say what they are. Nothing to set up; your side-by-sides rebuild on the next run.
@@ -200,7 +236,7 @@ If training on Windows with an NVIDIA card is suddenly several times slower, esp
 
 **A new model: MiniMax H3 Image**, MiniMax's picture model from the H3 family: text-to-image and edits with up to 16 reference pictures, in 6 steps with no CFG. Train LoRAs, LoKRs, edit LoRAs from before/after pairs and slider LoRAs from photo pairs. Fizgig's training adapter is on by default: without it people came out as caricatures, with it the same dataset gave photographic skin and a clear likeness. The presets train on Automagic v3 with 40% of training on the nearly finished picture (Clean-end share). It runs in about 23 GB with int8, 13 GB in 4-bit. Press **Download models for me** in Preferences.
 
-**Out-of-memory recovery, for every model.** A run that runs out of GPU memory or system RAM carries on by itself where it can, up to three times: from its newest save, then a step lighter. A failed run no longer holds the queue; the next one starts. From @Murf-Code's Fizgig Advanced.
+**Out-of-memory recovery, for every model.** A run that runs out of GPU memory or system RAM carries on by itself where it can, up to three times: from its newest save, then a step lighter. A failed run no longer holds the queue; the next one starts. Thanks to @Murf-Code.
 
 **AMD installs use AMD's stable PyTorch** (torch 2.14.0 for ROCm 10.1) instead of the nightlies. Thanks @scryptio (#319).
 
@@ -226,7 +262,7 @@ Update Fizgig on your computers; your pods follow. [Fizgig v9.5.0 release notes]
 
 **Studio draws heatmaps over its preview, for any LoRA it can load,** including ones you didn't train. Pick a map under the preview: **Where the LoRA acts** (as you've set it, against no LoRA), **What your tweaks change** (move a slider and see where it acts), **Trigger word** (where its attention goes, which on a made-up word often includes any lettering in the picture), and **Blocks** (where each group of the LoRA's blocks acts: on MOSS-Image the Identity group lights up the face, the last blocks edges and texture everywhere). It turns the Profiler's numbers into a picture, and shows which slider to pull down when a LoRA reaches into the background or clothes.
 
-**Two new themes** from @Murf-Code's Fizgig Advanced: Cosmic Pigeon and Deep Space, under Preferences → Theme.
+**Two new themes** from @Murf-Code: Cosmic Pigeon and Deep Space, under Preferences → Theme.
 
 Update Fizgig on your computers; your pods follow. [Studio guide: Maps](https://github.com/shootthesound/Fizgig/blob/master/docs/STUDIO.md#maps) · [Fizgig v9.4.0 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.4.0)
 

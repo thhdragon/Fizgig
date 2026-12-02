@@ -43,7 +43,7 @@ from fizgig.families.lora import FamilyLoRA  # noqa: E402
 from fizgig.families.registry import get as get_family  # noqa: E402
 from fizgig.training.adaptive_lr import AdaptiveLR  # noqa: E402
 from fizgig.training.resume_lr import resume_lr  # noqa: E402
-from fizgig.training.metadata import (build_metadata, latest_sample_image, refresh_checkpoint_thumbnail,  # noqa: E402
+from fizgig.training.metadata import (build_metadata, training_metadata, bucket_resolutions, latest_sample_image, refresh_checkpoint_thumbnail,  # noqa: E402
                                       resolve_title, sample_for_epoch, thumbnail_data_uri)
 from fizgig.training.train_utils import LossRecorder, prune_state_dirs, validate_output_name  # noqa: E402
 from fizgig.training.step_log import StepLog, take_request  # noqa: E402
@@ -265,6 +265,31 @@ def _record_prompts(sample_dir, output_name, epoch, prompts):
         data = {}
     data[str(epoch)] = [str(p) for p in prompts]
     try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        logger.warning(f"[sample] could not record the preview prompts ({e})")
+
+
+def _record_round(sample_dir, output_name, epoch, prompts):
+    """A preview round's prompts, written BEFORE it renders (the same .prompts_<name>.json, under "rounds":
+    [[epoch, start "YYYYmmddHHMMSS", [prompt, ...]], ...]): each picture's name carries its round's start time, so the
+    gallery shows the prompts that picture was made with - a Sample now and the epoch's own previews share an epoch
+    number, and the per-epoch record is only written after the pictures appear."""
+    path = os.path.join(sample_dir, f".prompts_{output_name}.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    rounds = data.get("rounds") if isinstance(data.get("rounds"), list) else []
+    rounds.append([int(epoch), datetime.datetime.now().strftime("%Y%m%d%H%M%S"), [str(p) for p in prompts]])
+    data["rounds"] = rounds[-500:]
+    try:
+        os.makedirs(sample_dir, exist_ok=True)
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(data, f)
         os.replace(path + ".tmp", path)
@@ -676,8 +701,8 @@ def _dop_path(te_path):
 
 def _load_dop_cond(path):
     """A DOP text encoding from its file, batched as the loader batches the cache."""
-    from safetensors.torch import load_file
-    return {k[len("cond__"):]: v[None] for k, v in load_file(path).items() if k.startswith("cond__")}
+    from fizgig.dataset import compact_text
+    return {k[len("cond__"):]: v[None] for k, v in compact_text.load(path).items() if k.startswith("cond__")}
 
 
 def _dop_step(driver, dit, net, latents, cond, gen, *, weight, min_t, max_t, accum, swapped=False):
@@ -1173,6 +1198,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  training_maps=False, training_maps_images=3,
                  trigger_word=None, trigger_position="start", recaption_triggers=None, recaption_instruction=None,
                  recaption_instruction_detailed=None, recaption_task=None, recaption_task_detailed=None,
+                 recaption_revise=False,
                  captioner=None, finetune=False, ft_rotations=10, ft_save_every_rotations=1, ft_rotate_every=1, ft_max_parts=0,
                  ft_start_window=0,
                  ft_epochs_done=0, ft_fused_backward=False, reg_lr_multiplier=0.2, reg_per_epoch=0, folder_repeats=None, multi_caption=False,
@@ -1185,6 +1211,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
+    _meta_t0 = time.time()                     # the saved LoRA's training time (training_metadata)
     validate_output_name(output_name)          # before any model loads, not at the first save an epoch in (#70)
     # none given: a LoRA trains with AdamW, a fine-tune with Adafactor (#312)
     ft_optimizer_type, optimizer_type = optimizer_type or "adafactor", optimizer_type or "adamw"
@@ -1568,6 +1595,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     # ---- Auto precision / swap: planned on an empty card (the description's figures include the preview VAE)
     auto_precision = precision == "auto"
+    ema_on_cpu = False                         # a tight 4-bit fit keeps the EMA's average in system memory (#422)
     if precision == "auto" or blocks_to_swap < 0:
         req = (precision, blocks_to_swap)
         res = user_config.get("general", {}).get("resolution") or [1024, 1024]
@@ -1593,12 +1621,18 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 # slower than nf4 in #337's measurement, and the figures leave room on Linux - keep nf4, say what to
                 # change so it fits for certain (a Windows card past its memory spills into system RAM and crawls)
                 precision, blocks_to_swap, why = plain
+                # the EMA's average (fp32, 0.8 GB at LoKR factor 8) moves to system memory: the same numbers,
+                # averaged on a background thread while the next step trains (#422: the 16 GB card ran out of memory
+                # with Windows' spill into system memory turned off, and crawled with it on)
+                ema_on_cpu = bool(quant.adapter_ema(run_plan))
                 logger.warning(
                     f"[precision] tight fit: this run's {'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, "
                     f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{adapter_gb:.1f} GB "
-                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card. If steps slow down as the "
-                    "run goes (Windows spilling into system memory), or it runs out of memory: turn Weight averaging "
-                    "(EMA) off, lower Target Megapixels, or use a standard LoRA")
+                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card"
+                    + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
+                    + ". If steps slow down as the run goes (Windows spilling into system memory), or it runs out of "
+                    "memory: " + ("" if ema_on_cpu else "turn Weight averaging (EMA) off, ")
+                    + "lower Target Megapixels, or use a standard LoRA")
             from fizgig.utils.gpu_backend import is_rocm
             from fizgig.utils.rocm_alloc import expandable_in_effect
             if not kept and precision == "nf4" and "closely" in why and is_rocm() and not expandable_in_effect():
@@ -2068,13 +2102,14 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         from fizgig.training.ema import EMAWeights
         _total = max(1, int(group.num_train_items) * max(1, int(max_train_epochs)))
         ema_decay = min(0.995, max(0.5, 1.0 - 4.0 / _total))
-        ema = EMAWeights(net, ema_decay, ramp=2)
+        ema = EMAWeights(net, ema_decay, ramp=2, on_cpu=ema_on_cpu)
         logger.info(f"[ema] SHORT-RUN mode: {_total} steps -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         from fizgig.training.ema import EMAWeights
-        ema = EMAWeights(net, float(ema_decay))
-        logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
+        ema = EMAWeights(net, float(ema_decay), on_cpu=ema_on_cpu)
+        logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average"
+                    + (" (kept in system memory, averaged while the next step trains)" if ema.on_cpu else ""))
 
     start_epoch = global_step = 0
     if resume_state_dir:
@@ -2111,7 +2146,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                   recaption_triggers=json.loads(recaption_triggers) if recaption_triggers else None,
                   recaption_instruction=recaption_instruction,
                   recaption_instruction_detailed=recaption_instruction_detailed, captioner_path=captioner,
-                  recaption_task=recaption_task, recaption_task_detailed=recaption_task_detailed)
+                  recaption_task=recaption_task, recaption_task_detailed=recaption_task_detailed,
+                  recaption_revise=recaption_revise)
     # Gradient accumulation (Krea 2's rule): N micro-batches average into one update - each loss is divided by N, the
     # optimizer steps every N and at every epoch end (a partial group is flushed), so updates per epoch are
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
@@ -2246,6 +2282,46 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             if any(_face_end):
                 md["ss_face_until"] = f"{_face_end[0]}:{_face_end[1]}"
         md.update(driver.run_metadata())
+        try:                                 # the training recipe (training_metadata): names only, never paths
+            try:
+                _lr = float(optimizer.param_groups[0]["lr"])
+            except Exception:
+                _lr = None
+            _ds = [d for d in getattr(group, "datasets", []) or []]
+            _reso = getattr(_ds[0], "resolution", None) if _ds else None
+            _spec = {
+                "family": desc.key, "finetune": bool(finetune),
+                "network": {"type": network_type, "rank": int(network_dim), "alpha": float(network_alpha),
+                            "lokr_factor": int(lokr_factor) if network_type == "lokr" else None},
+                "optimizer": {"type": str(optimizer_type), "learning_rate": float(learning_rate),
+                              "adaptive_lr": bool(adaptive_lr),
+                              "adaptive_lr_min": float(adaptive_lr_min) if adaptive_lr else None,
+                              "adaptive_lr_max": float(adaptive_lr_max) if adaptive_lr else None,
+                              "max_grad_norm": float(max_grad_norm), "ema_decay": float(ema_decay or 0.0)},
+                "schedule": {"minimum_timestep": float(min_timestep), "maximum_timestep": float(max_timestep),
+                             "caption_dropout": float(caption_dropout or 0.0)},
+                "memory": {"base_precision": str(precision), "blocks_to_swap": int(blocks_to_swap or 0),
+                           "send_only_swap": bool(send_only_swap)},
+                "training_features": {
+                    "masked_training": bool(masked_training), "face_boost": bool(face_on),
+                    "dop": bool(dop), "training_maps": bool(training_maps), "slider": bool(slider),
+                    "loss_watch": bool(log_per_image_loss), "per_image_lr": bool(per_image_lr),
+                    "auto_recaption": bool(auto_recaption), "multi_caption": bool(multi_caption),
+                    "folder_repeats": bool(folder_repeats), "regularisation_images": len(reg_keys or ()),
+                    "context_lora": bool(context_lora_path), "train_blocks": bool(train_blocks),
+                },
+            }
+            for k, v in training_metadata(
+                    seed=seed, batch_size=bsz, grad_accum=accum, epochs=max_train_epochs, epoch=epoch,
+                    steps=epoch * steps_per_epoch if epoch else None, steps_per_epoch=steps_per_epoch,
+                    max_steps=steps_per_epoch * max_train_epochs,
+                    num_images=getattr(group, "num_train_items", None), scheduler=lr_scheduler,
+                    warmup_steps=lr_warmup_steps, resolution=_reso, buckets=bucket_resolutions(_ds),
+                    mixed_precision="bf16", base_precision=precision, base_model=dit_path, datasets=_ds,
+                    current_lr=_lr, training_spec=_spec, started_at=_meta_t0).items():
+                md.setdefault(k, v)          # an existing key (ours or the family's) is never replaced
+        except Exception:                    # never in the way of a save
+            logger.debug("[save] training facts left out of the metadata", exc_info=True)
         return md
 
     def save_lora(path, epoch):
@@ -2350,6 +2426,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.warning(f"[sample] CFG {cfg_now:g} needs a negative prompt this run did not encode - this preview "
                            "renders at CFG 1")
             cfg_now = 1.0
+        _record_round(sample_dir, output_name, epoch, prompts)   # before any picture of this round appears
         nonlocal ckpt_previews
         on_ck = ckpt_previews is not None
         if ov and ov.get("checkpoint") is not None and not slider and encoded is not None:
@@ -2598,7 +2675,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         else:
             rows.append(["Negative prompt", "none (CFG 1 doesn't use one)"])
         rows += [["Size", f"{sample_width} × {sample_height}"],
-                 ["Seed", f"{sample_seed} for the first prompt, then one more for each prompt after it"]]
+                 ["Seed", f"{sample_seed} for the first prompt, {sample_seed + 1} for the second and so on, the same "
+                          "every round" if sample_seed else "a new random seed every round"]]
         return rows
 
     def write_mode(mode, epoch=None, look=False, helper=""):
@@ -2756,6 +2834,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 return list(range(sn["epoch"], sn["last"] + 1))
             comb = {k: (v + th[k].float()) if k in th else v for k, v in mine.items()}
             save_file(comb, os.path.join(sn["dir"], "combined.safetensors"))
+            if ema is not None:
+                ema.sync()
             before = [p.detach().float().clone() for p in ema.params] if ema is not None else None
             net.load_trainable(os.path.join(sn["dir"], "combined.safetensors"))
             if ema is not None:          # the average moves by the helper's change too, or saves and previews (made
@@ -2798,6 +2878,17 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if ftr is not None and ftr.fused is not None:
             return float(ftr.fused.lr) * float(ftr.fused.scale)
         return float(learning_rate)
+
+    log_rate = [None]
+
+    def _log_rate(step):
+        """The loss log's rate for a step: read fresh, except from an optimizer that averages its rate over its
+        weights on the GPU (Automagic v3's get_avg_learning_rate - a wait for the GPU, #221): read every 20th step,
+        the last reading written in between."""
+        if (log_rate[0] is None or step % 20 == 0
+                or not callable(getattr(optimizer, "get_avg_learning_rate", None))):
+            log_rate[0] = _step_rate()
+        return log_rate[0]
 
     def _later(fn, **vals):
         """Call fn(**vals as Python numbers / lists) one step from now, without waiting for the GPU now."""
@@ -2857,17 +2948,56 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     # now against the first steps', and ends with "Up to speed" once steps stop getting faster - or with epoch 3.
     _sizes = len({tuple(k[-2:]) for ds in getattr(group, "datasets", [])
                   for k in getattr(getattr(ds, "batch_manager", None), "bucket_resos", ())}) or 1
-    warm = {"start": time.time(), "said": 0.0, "prev": None, "dts": [], "done": False}
+    warm = {"start": time.time(), "said": 0.0, "prev": None, "dts": [], "done": False,
+            "last": [], "raw": [], "best": None, "slow": 0, "work": None}
+    med = lambda xs: sorted(xs)[len(xs) // 2]
 
-    def _warmup_tick(ep):
+    def _batch_work(b):
+        try:
+            return int(b["latents"].numel())
+        except Exception:
+            return None
+
+    def _slow_watch(dt):
+        # Steps getting slower, not faster (#422: 3.7 s at the start, 15 s by step 26 - a 16 GB Windows card spilling
+        # into system memory - while the warm-up note said "Still speeding up"). Time per latent element (pictures of
+        # mixed sizes take mixed times), its 10-step median against the fastest so far: said at 1.6x, again at 3x
+        work = warm["work"] or 1
+        last, raw = warm["last"], warm["raw"]
+        last.append(dt / work)
+        raw.append(dt)
+        if len(last) > 10:
+            del last[0], raw[0]
+        if len(last) < 10:
+            return False
+        now_s = med(last)
+        warm["best"] = now_s if warm["best"] is None else min(warm["best"], now_s)
+        ratio = now_s / max(1e-12, warm["best"])
+        level = 2 if ratio >= 3.0 else 1 if ratio >= 1.6 else 0
+        if level > warm["slow"]:
+            warm["slow"] = level
+            why = ("Usually the run no longer fits in the card's memory and Windows is spilling into system memory, "
+                   "which is many times slower" if os.name == "nt" else
+                   "Usually the card is short of memory, or held back by heat or another program")
+            logger.warning(f"[speed] Steps are getting slower: {med(raw):.2f} s/step now, about {ratio:.1f}x slower "
+                           f"than at their fastest. {why}. To fit: lower Target Megapixels, turn Weight averaging (EMA) "
+                           "off, or swap more blocks (Block swap).")
+        return ratio >= 1.6
+
+    def _warmup_tick(ep, work=None):
+        now = time.time()
+        dt = None if warm["prev"] is None else now - warm["prev"]
+        warm["prev"] = now
+        slowing = _slow_watch(dt) if dt is not None else False
+        warm["work"] = work                      # this step's size, for the next tick's time
         if warm["done"]:
             return
-        now = time.time()
-        if warm["prev"] is not None:
-            warm["dts"].append(now - warm["prev"])
-        warm["prev"] = now
+        if dt is not None:
+            warm["dts"].append(dt)
         dts = warm["dts"]
-        med = lambda xs: sorted(xs)[len(xs) // 2]
+        if slowing:                              # not a warm-up: the note above says what is happening
+            warm["done"] = True
+            return
         # steady: the last 10 steps no faster than the 10 before (within 10%), once every picture size has been
         # met (the first epoch done) where a new size could still compile
         steady = (len(dts) >= 20 and med(dts[-10:]) >= 0.9 * med(dts[-20:-10])
@@ -3114,7 +3244,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                    else None)                       # the helper's images this epoch (both sides draw the same)
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
         for i, batch, _only in _epoch_batches(epoch):
-            _warmup_tick(epoch - start_epoch)
+            _warmup_tick(epoch - start_epoch, _batch_work(batch))
             if _only is not None:              # a catch-up: the helper's images this GPU trains after all
                 pass
             elif share_now[0] is not None:
@@ -3252,8 +3382,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _kept=(_kept if not slider and _many and _wb is not None else None),
-                     _rate=(None if global_step % 20 else      # the rate now and then (Automagic's averages it)
-                            _step_rate())):
+                     _rate=_log_rate(global_step)):
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 steplog.add(step_off + _g, _e + 1 + (ftr.epochs_done if ftr is not None else 0), lv, _rate,
                             automagic4_braked(optimizer) if _rate is not None else None)
@@ -3444,6 +3573,8 @@ def setup_parser():
     p.add_argument("--recaption_instruction_detailed", default=None)
     p.add_argument("--recaption_task", default=None, help="the first try's Captions tab task, for the log")
     p.add_argument("--recaption_task_detailed", default=None, help="the second try's Captions tab task, for the log")
+    p.add_argument("--recaption_revise", action="store_true",
+                   help="auto-recaption's first try corrects the picture's caption instead of writing a new one (#244; the GUI sends it by default)")
     p.add_argument("--captioner", default=None,
                    help="auto-recaption's captioner: the Krea 2 Qwen3-VL-4B text encoder file (as the Captions tab)")
     p.add_argument("--lokr_factor", type=int, default=8, help="LoKR only: w1 is about factor x factor")
@@ -3645,6 +3776,7 @@ def main():
         recaption_instruction=a.recaption_instruction,
         recaption_instruction_detailed=a.recaption_instruction_detailed, captioner=a.captioner,
         recaption_task=a.recaption_task, recaption_task_detailed=a.recaption_task_detailed,
+        recaption_revise=a.recaption_revise,
         network_dim=a.network_dim, network_alpha=a.network_alpha, learning_rate=a.learning_rate,
         max_train_epochs=a.max_train_epochs, save_every_n_epochs=a.save_every_n_epochs,
         save_until_epoch=a.save_until_epoch, save_every_n_epochs_after=a.save_every_n_epochs_after, save_state=a.save_state,

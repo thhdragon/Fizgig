@@ -44,7 +44,10 @@ def _preset(rank, epochs, clip_still=True, slider=False, lr=1e-6, optimizer="aut
 PRESETS = (
     ("✨ MiniMax H3 Fast (LoRA 8, 50 epochs)", _preset(8, 50)),
     ("✨ MiniMax H3 (rank 16, 60 epochs)", _preset(16, 60)),
-    ("✨ MiniMax H3 Style (LoRA 8)", _preset(8, 50, clip_still=False)),
+    # Style on CAME at a fixed 5e-5 (Peter, 28 Nov 2026): A/B on a papercut set, epoch 20 - Automagic v3 left people
+    # nearly photographic and kept the no-LoRA letterboxing, CAME had both in the style, full frame
+    ("✨ MiniMax H3 Style (LoRA 8, 5e-5)", {**_preset(8, 50, clip_still=False, lr=5e-5, optimizer="came"),
+                                          "OPTIMIZER_ARGS": ""}),
     # Slider (3 Oct): rank 8 (Peter) at 2e-4 for ~160 steps; a prompt smile slider at push 2
     # was clear by epoch 5 of 10 (16 practice pictures an epoch)
     ("✨ MiniMax H3 Slider (rank 8, 2e-4)", _preset(8, 16, clip_still=False, slider=True, lr=2e-4,
@@ -159,7 +162,9 @@ OPTIONS = (
         ("22 frames with sound (~1s)", "preview_frames=22 preview_audio=1"),
         ("56 frames with sound (~2.3s)", "preview_frames=56 preview_audio=1"),
         ("124 frames with sound (~5s)", "preview_frames=124 preview_audio=1")), setting="SAMPLE_FRAMES",
-        default="56 frames with sound (~2.3s)"),
+        default="56 frames with sound (~2.3s)",
+        hint="On a card under 20 GB, or when the training plan swaps blocks, clip previews are made at 22 frames: "
+             "longer ones run out of memory there. The run's log says when this happens."),
     FamilyOption("H3_FT_SCOPE", "Train on", choices=(("All media", ""), ("Photos only", "ft_scope=photo")),
                  hint="A dataset FILTER, not a mode. All media fine-tunes on everything in the folder - photos, clips, "
                       "voice. Photos only skips the clips and voice of a mixed folder (with Training mode on Default "
@@ -354,7 +359,7 @@ MINIMAX = FamilyDescription(
                  ("56 frames (~2.3s)", 56), ("73 frames (~3s)", 73), ("90 frames (~3.8s)", 90),
                  ("107 frames (~4.5s)", 107), ("124 frames (~5.2s)", 124)),
         default_length="22 frames (~1s)",
-        sizes=(512, 640, 768, 960, 1024, 1152, 1280, 1536), default_size=(640, 768),
+        sizes=tuple(range(512, 1537, 64)), default_size=(640, 768),     # every 64 (the VAE's /32 grid, halved for Speed Boost)
         scales=(("Full", 1.0), ("⅔", 2.0 / 3.0), ("½", 0.5)),
         checkpoints=(VideoCheckpoint("First/last frame (fl2va) — standard", "dit"),
                      VideoCheckpoint("Reference (ref2va)", "ref_dit", references=True)),

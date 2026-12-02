@@ -36,9 +36,9 @@ MOSS-Image SFT and the workbench tools. Since then: a **pluggable face finder an
 ([#190](https://github.com/shootthesound/Fizgig/pull/190)) so furry, anime and drawn characters get likeness scores too; Resume taking the
 learning rate from the form ([#214](https://github.com/shootthesound/Fizgig/pull/214)); three bug fixes in one ([#259](https://github.com/shootthesound/Fizgig/pull/259)); the
 **loss graph views** ([#290](https://github.com/shootthesound/Fizgig/pull/290)); **Prodigy, Muon and Automagic v4** ([#292](https://github.com/shootthesound/Fizgig/pull/292)); and
-Stop asking for a second click ([#294](https://github.com/shootthesound/Fizgig/pull/294)). From their Fizgig Advanced fork, with credit: Adaptive LR judging plateaus on a 3-epoch average, the Samples gallery's
+Stop asking for a second click ([#294](https://github.com/shootthesound/Fizgig/pull/294)). Also with credit: Adaptive LR judging plateaus on a 3-epoch average, the Samples gallery's
 **Style score**, the **Cosmic Pigeon** and **Deep Space** themes (v9.4.0, their own commits) and
-**out-of-memory recovery**, which tries a failed run again lighter (v9.6.0), and **Choose…** opening your system's own file window on the computer running Fizgig (v9.7.8, their commit). In v9.8.7 their RTX 4070 Ti measurements of Krea 2's block swap ([#403](https://github.com/shootthesound/Fizgig/pull/403)) decided which speed-ups are on by default.
+**out-of-memory recovery**, which tries a failed run again lighter (v9.6.0), and **Choose…** opening your system's own file window on the computer running Fizgig (v9.7.8, their commit). In v9.8.7 their RTX 4070 Ti measurements of Krea 2's block swap ([#403](https://github.com/shootthesound/Fizgig/pull/403)) decided which speed-ups are on by default. In v9.8.9: the **training recipe** in every saved LoRA's metadata, the scan behind **Find duplicate pictures**, the **compact Krea 2 text cache**, the Fibo 2 block swap fix, the collapsible sidebar sections, deleted detail crops staying deleted, Make masks' Stop, and five smaller fixes.
 
 ## rintic-13
 
@@ -240,9 +240,16 @@ Since November:
 - [dkspwndj](https://github.com/dkspwndj): the memory AMD caching held on to ([#389](https://github.com/shootthesound/Fizgig/issues/389))
 - [spinolover](https://github.com/spinolover): block swap slowing down through a run ([#405](https://github.com/shootthesound/Fizgig/issues/405))
 - [AlonDan](https://github.com/AlonDan): drag and drop ([#392](https://github.com/shootthesound/Fizgig/issues/392))
-- [axymeus](https://github.com/axymeus): LoRA Royale's sheet of listed epochs ([#401](https://github.com/shootthesound/Fizgig/issues/401))
+- [axymeus](https://github.com/axymeus): LoRA Royale's sheet of listed epochs and starred epochs ([#401](https://github.com/shootthesound/Fizgig/issues/401))
 - [pomoe136](https://github.com/pomoe136): split backgrounds with LoRA Isolation ([#407](https://github.com/shootthesound/Fizgig/issues/407))
 - [tsk5cb-cmyk](https://github.com/tsk5cb-cmyk): Studio in two tabs ([#395](https://github.com/shootthesound/Fizgig/issues/395))
+- [bkrew](https://github.com/bkrew): auto-recaption that corrects your caption ([#244](https://github.com/shootthesound/Fizgig/issues/244))
+- [CognitiveDiffusion](https://github.com/CognitiveDiffusion): clip captions from several frames ([#351](https://github.com/shootthesound/Fizgig/issues/351)) and Studio's oversized mix saves ([#411](https://github.com/shootthesound/Fizgig/issues/411))
+- [mart-hill](https://github.com/mart-hill): edited captions after Continue ([#409](https://github.com/shootthesound/Fizgig/issues/409))
+- [sam00778](https://github.com/sam00778): bringing back CAME, which became the Style presets' optimizer ([#416](https://github.com/shootthesound/Fizgig/issues/416))
+- [Aymenbayoss](https://github.com/Aymenbayoss): a Studio save that never finished ([#413](https://github.com/shootthesound/Fizgig/issues/413))
+- [rsccooperinc](https://github.com/rsccooperinc) and [CoreyCorza](https://github.com/CoreyCorza): compiled Krea 2 runs that failed on pods with masked training, and the log that found it ([#414](https://github.com/shootthesound/Fizgig/issues/414))
+- [tommyjohn81](https://github.com/tommyjohn81): a LoKR run's summary showing the wrong network size ([#417](https://github.com/shootthesound/Fizgig/issues/417))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

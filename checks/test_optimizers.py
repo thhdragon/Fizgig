@@ -79,7 +79,16 @@ def test_runtime_discovery_still_probes_native_imports(monkeypatch):
 CHOSEN = {k: "muon" for k in ("qwen_image21", "krea2", "moss_image", "vimoo", "zimage", "zimage_base",
                                     "klein", "sdxl", "flux3", "anima", "fibo2", "mage_flow")}
 # single presets chosen on a new optimizer (Peter, 12 Nov 2026: H3 Image Standard on Automagic v4 at its 2.5e-4 ceiling)
-PRESET_CHOSEN = {("minimax_image", "✨ MiniMax H3 Image Standard (rank 32, full model)"): "automagic4"}
+PRESET_CHOSEN = {("minimax_image", "✨ MiniMax H3 Image Standard (rank 32, full model)"): "automagic4",
+                 ("minimax_image", "✨ MiniMax H3 Image Style (rank 16, 5e-5)"): "came",
+                 ("minimax", "✨ MiniMax H3 Style (LoRA 8, 5e-5)"): "came",
+                 ("moss_image", "✨ MOSS-Image Style (rank 16, 5e-5)"): "came",           # #416
+                 ("anima", "✨ Anima Style (rank 16, 5e-5)"): "came",
+                 ("qwen_image21", "✨ Qwen 2.1 Style (rank 16, 5e-5)"): "came",
+                 ("flux3", "✨ Flux 3 Style (rank 16, 5e-5)"): "came",
+                 ("krea2", "✨ Krea 2 Style (rank 16, 5e-5)"): "came",
+                 ("zimage", "✨ Z-Image Turbo Style (rank 16, 5e-5)"): "came",
+                 ("sdxl", "✨ SDXL Style (rank 16, alpha 8, 5e-5)"): "came"}
 
 
 def test_no_preset_picks_a_new_optimizer():
@@ -232,7 +241,7 @@ def test_fine_tune_with_prodigy_keeps_its_rate():
 def test_trainer_composes_step_scales_into_prodigy():
     src = open(launch.__file__.replace("launch.py", "train.py"), encoding="utf-8").read()
     assert 'optimizer.__class__.__name__ in ("Automagic3", "Automagic4")' in src
-    assert "None if global_step % 20 else" in src                # the rate logged now and then, as before
+    assert "step % 20 == 0" in src and "_rate=_log_rate(global_step)" in src   # Automagic's rate read every 20th step
 
 
 def test_lr_band_check_skips_prodigy_lora():

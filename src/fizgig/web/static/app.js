@@ -1068,6 +1068,13 @@ function turboFollow() {
   // the later pass wins the boxes they share: normally the preview checkpoint's own values, but a checkpoint that
   // takes the Turbo LoRA (Kromoss) renders a live Turbo's steps and CFG
   const order = S.state && S.state.checkpoint_turbo ? ["follow", "turbo"] : ["turbo", "follow"];
+  // a model with the Use the Turbo LoRA tick (MOSS-Image): the tick is the switch, so a strength of 0 or an empty box
+  // under a ticked tick (a form saved when 0 meant off, before the tick) goes back to the recommended strength
+  let fixed = false;
+  const tick = rows.find((r) => r.turbo) && S.fam.form.sections.some((s) => s.rows.some((r) => r && r.key === "FAMILY_TURBO_ON"));
+  if (tick && S.state.turbo_file && S.values.FAMILY_TURBO_ON !== false && !(parseFloat(S.values.FAMILY_TURBO_STRENGTH) > 0)) {
+    S.values.FAMILY_TURBO_STRENGTH = rows.find((r) => r.turbo).default; fixed = true;
+  }
   for (const pass of order) for (const row of rows) {
     if (!row[pass]) continue;
     let live;
@@ -1089,6 +1096,7 @@ function turboFollow() {
   const flagsChanged = Object.entries(flags).some(([f, live]) => S.values[f] !== live);
   const loading = S._turboFollowFor !== S.fam;       // the first pass for this model's form
   S._turboFollowFor = S.fam;
+  if (fixed) { syncInputs(["FAMILY_TURBO_STRENGTH"]); saveStateSoon(); }
   if (!flagsChanged && !loading) return;
   if (!moved.length && !flagsChanged) return;
   for (const k of moved) S.values[k] = want[k];
@@ -2450,32 +2458,79 @@ function renderWebQueue(q) {
       }})))));
 }
 
+// a selection that touches node (or anything in it): rewriting that node's text would wipe the selection
+function selTouches(node) {
+  const sel = window.getSelection();
+  return !!sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.containsNode(node, true);
+}
+
+// the logs resize by dragging their corner (style.css); the height a log was dragged to comes back next time
+for (const id of ["console", "capLog"]) {
+  const box = $(id), key = "fizgig.logHeight." + id;
+  try { const h = Number(localStorage.getItem(key)); if (h >= 80) box.style.height = h + "px"; } catch (e) { /* private */ }
+  let was = 0;
+  new ResizeObserver(() => {
+    const h = box.offsetHeight;   // 0 while hidden or empty: not a drag
+    if (h && was && h !== was && box.style.height) { try { localStorage.setItem(key, String(h)); } catch (e) { /* private */ } }
+    if (h) was = h;
+  }).observe(box);
+}
+
+// the console is a run of text nodes: finished lines are appended and never rewritten, the line still being
+// drawn (a progress bar redraws itself with \r) is the last node, so a selection in older lines survives updates.
+// Lines wait only while a selection touches the live line, or a trim would cut into a selected node.
 function followLog() {
   const src = S.logSrc = new EventSource(`/api/log?since=${S.logSince}&t=${encodeURIComponent(TOKEN)}`);
   const out = $("console");
-  // the console as finished lines (body) and the line still being written (tail: a progress bar's latest state),
-  // drawn at most every 50 ms. A new tab replays the run's backlog (up to 5000 lines) at once, and rewriting the
-  // whole console and laying it out again for every line froze the page on a long run
-  const t0 = out.textContent, nl = t0.lastIndexOf("\n");
-  let body = t0.slice(0, nl + 1), tail = t0.slice(nl + 1), done = [], queued = false;
-  const flush = () => {
+  // the console as finished-line text nodes plus one live text node (a progress bar's latest state). Only the
+  // live node changes and finished lines are appended, so a selection survives step updates; drawing is batched
+  // at most every 50 ms, so a new tab replaying the backlog (up to 5000 lines) doesn't freeze the page
+  const held = S.logHeld = S.logHeld || [];
+  let queued = false;
+  const live = () => {
+    if (!out.lastChild || out.lastChild.nodeType !== 3) { out.textContent = ""; out.append(document.createTextNode("")); }
+    return out.lastChild;
+  };
+  const trim = () => {
+    let over = out.textContent.length - 200000;
+    while (over > 0 && out.firstChild !== out.lastChild) {
+      const first = out.firstChild;
+      if (selTouches(first)) return false;
+      if (first.nodeValue.length <= over) { over -= first.nodeValue.length; first.remove(); }
+      else { first.nodeValue = first.nodeValue.slice(over); over = 0; }
+    }
+    return true;
+  };
+  const write = () => {
     queued = false;
+    if (!held.length) { trim(); return; }   // a trim that waited on a selection
     const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
-    if (done.length) { body = (body + done.join("")).slice(-200000); done = []; }
-    out.textContent = body + tail;
+    let cur = live();
+    if (selTouches(cur)) return;   // resumes on selectionchange
+    let tail = cur.nodeValue, done = "";
+    const put = () => { if (done) { out.insertBefore(document.createTextNode(done), cur); done = ""; } cur.nodeValue = tail; };
+    while (held.length) {
+      const line = held.shift();
+      if (line === "\u0000clear\n") { out.textContent = ""; cur = live(); tail = done = ""; continue; }   // a new run: its own log from here
+      const piece = line.split("\r").pop();
+      if (line.includes("\r") && !line.endsWith("\n")) tail = piece;   // keep only the bar's latest state
+      else {
+        const text = tail + piece, cut = text.lastIndexOf("\n") + 1;
+        if (cut) { done += text.slice(0, cut); tail = text.slice(cut); }
+        else tail = text;
+      }
+    }
+    put();
+    trim();
     if (atEnd) out.scrollTop = out.scrollHeight;
   };
+  const queue = () => { if (!queued) { queued = true; setTimeout(write, 50); } };
+  S.logQueue = queue;   // the newest stream's: a reconnect replaces it
+  if (!S.logCatchUp) { S.logCatchUp = true; document.addEventListener("selectionchange", () => S.logQueue && S.logQueue()); }
   src.onmessage = (e) => {
     S.logSince = Number(e.lastEventId) || S.logSince;
-    const line = JSON.parse(e.data);
-    if (line === "\u0000clear\n") { body = tail = ""; done = []; }   // a new run: its own log from here
-    else if (line.includes("\r") && !line.endsWith("\n")) tail = line.split("\r").pop();   // a progress bar redraws
-    else {
-      const all = tail + line.split("\r").pop(), cut = all.lastIndexOf("\n") + 1;
-      if (cut) done.push(all.slice(0, cut));
-      tail = all.slice(cut);
-    }
-    if (!queued) { queued = true; setTimeout(flush, 50); }
+    held.push(JSON.parse(e.data));
+    queue();
   };
   src.onerror = () => { src.close(); if (S.logSrc === src) setTimeout(followLog, 3000); };
 }
@@ -2568,8 +2623,10 @@ function runSummary() {
   const fam = (S.schema.families.find((f) => f.key === r.family) || {}).display_name || r.family;
   const yes = (k) => v[k] === true || v[k] === "1" || v[k] === "true";
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
-  const net = [String(v.NETWORK_TYPE || "LoRA").split(" ")[0], v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
-    v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
+  // a LoKR has a factor, not a rank (its rank and alpha boxes are hidden and unused); a slider is always a LoRA
+  const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
+  const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
+    !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
     yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",
@@ -2663,7 +2720,7 @@ function starButton(it, fig) {
   const b = el("button", {class: "star-btn", type: "button"});
   const show = () => {
     b.textContent = it.starred ? "★" : "☆";
-    b.title = it.starred ? "Starred - click to unstar" : "Star this preview (its epoch's checkpoint gets a star too)";
+    b.title = it.starred ? "Starred - click to unstar" : "Star this preview (its epoch's checkpoint gets a star too, and LoRA Royale can render just the starred epochs)";
     b.setAttribute("aria-pressed", it.starred ? "true" : "false");
     fig.classList.toggle("starred", !!it.starred);
   };
@@ -2682,8 +2739,10 @@ function starButton(it, fig) {
 }
 function previewFigure(it, prompts, eager, byEpoch) {
   // its own epoch's prompt (recorded by the trainer, so a mid-run change shows), else the run's
+  // the prompt its round recorded as it started (the server's it.prompt) comes first: a Sample now shares its epoch
   const own = byEpoch && it.epoch != null && byEpoch[String(it.epoch)];
-  const prompt = it.idx == null ? "" : (own && own[it.idx]) || (prompts ? prompts[it.idx] : "");
+  const prompt = it.idx == null ? "" : it.prompt != null ? it.prompt :
+    (own && own[it.idx]) || (prompts ? prompts[it.idx] : "");
   const fig = withMode(el("figure", {class: "gallery-item", title: it.name}, mediaFor(it, eager && eager.has(it)),
     el("figcaption", {}, el("b", {text: previewLabel(it)}), prompt ? el("span", {class: "preview-prompt", text: prompt, title: prompt}) : null,
       el("span", {class: "preview-file", text: it.name}), it.lora ? studioButton(it.lora, it.family) : null)), it);
@@ -2784,7 +2843,9 @@ async function loadGallery() {
   document.querySelectorAll("#galleryView button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   // redrawn only when something changed (a new preview, another run or view), and never under a clip or song that
   // is playing - the 15 s refresh used to rebuild the gallery and stop it
-  const sig = [run, view, training(), ...g.items.map((it) => it.name + "@" + it.time)].join("|");
+  // (with each picture's prompt and the epochs' records: one written after its pictures appear still redraws)
+  const sig = [run, view, training(), ...g.items.map((it) => it.name + "@" + it.time + "@" + (it.prompt || "")),
+    JSON.stringify(g.epoch_prompts || {})].join("|");
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
   if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
@@ -3703,7 +3764,9 @@ const RESULT_LABEL = {running: "Running", finished: "Finished", failed: "Failed"
 
 async function loadRuns() {
   let r;
-  try { r = await api("/api/runs"); } catch (e) { return; }
+  try { r = await api("/api/runs"); } catch (e) { S.runsToCurrent = false; return; }
+  const toCurrent = S.runsToCurrent;      // the tab's own click set it (Runs & outputs opened while a run trains)
+  S.runsToCurrent = false;
   const host = $("runsList");
   host.innerHTML = "";
   const famName = (k) => ((S.schema.families.find((f) => f.key === k) || {}).display_name) || k;
@@ -3883,7 +3946,7 @@ async function loadRuns() {
         try { const load = trainMapsLoad(run.id); trainMapsPanel(tmBox, await load(), run, load); }
         catch (e) { tmBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
       }}) : null;
-    host.append(el("div", {class: "run-row"},
+    host.append(el("div", {class: "run-row", "data-result": run.result || ""},
       el("div", {class: "run-row-head"},
         el("span", {class: "run-badge", "data-state": RESULT_STATE[run.result] || "idle", text: RESULT_LABEL[run.result] || run.result}),
         el("b", {text: run.lora || "(unnamed)"}),
@@ -3898,6 +3961,13 @@ async function loadRuns() {
   }
   if (!r.runs.length) host.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
     "with its results."}));
+  if (toCurrent) runsScrollToCurrent(host);
+}
+// opened from its tab while a run trains: Runs & outputs goes to that run (the newest in Runs), not the queue above
+function runsScrollToCurrent(host) {
+  const row = host.querySelector('.run-row[data-result="running"]');
+  if (row) requestAnimationFrame(() => row.scrollIntoView({block: "start", behavior: "smooth"}));
+  return !!row;
 }
 
 // ---- Purge older than X days: the run history in bulk. The preview reads the history list alone - no folder is
@@ -4406,15 +4476,40 @@ function imageLossTile(im, ymax, run, live) {
       el("span", {class: "field-hint", text: ` now ${sign(im.recent)}`, title: "Mean over the last 5 epochs (the watch's window)"}),
       im.queued ? el("span", {class: "il-cap-state", text: "caption queued", title: "Waiting for the next epoch boundary, when the trainer re-encodes it"}) :
         im.applied != null ? el("span", {class: "il-cap-state done", text: `caption fixed at epoch ${im.applied}`}) : null),
-    svg, run ? imageLossCaption(im, run, live) : null);
+    svg, run ? imageLossCaption(im, run, live) : null, im.path ? imageLossToCaptions(im) : null);
+}
+
+// a picture from the per-image loss view on the Captions tab: the tab opens with just its card showing (the Search
+// box set to its name). The Captions tab works on the Start tab's training folder: a picture elsewhere says where
+function imageLossToCaptions(im) {
+  const say = el("span", {class: "field-hint"});
+  const btn = el("button", {class: "btn btn-sm", text: "Edit on the Captions tab",
+    title: "Open the Captions tab on this picture, to edit its caption with the tab's tools. During the run, a " +
+      "caption saved there trains from the next epoch.", onclick: () => {
+      const sep = im.path.includes("\\") ? "\\" : "/";
+      const parts = im.path.split(/[\\/]/), name = parts.pop(), dir = parts.join(sep);
+      const crop = parts.length > 1 && parts[parts.length - 2] === "fizgig_detail_crops";
+      const home = crop ? parts.slice(0, -2).join(sep) : dir;
+      const same = (a, b) => (a || "").replace(/[\\/]+$/, "").toLowerCase() === (b || "").replace(/[\\/]+$/, "").toLowerCase();
+      if (!same(home, S.imageFolder)) {
+        say.textContent = ` It's in ${home}: choose that as the training folder on the Start tab first.`;
+        return;
+      }
+      $("capSearch").value = name.replace(/\.[^.]+$/, "");
+      S.cap.page = 0;
+      showTab("captions");
+    }});
+  return el("div", {}, el("div", {class: "il-act-row"}, btn), say);
 }
 
 // one image's caption, edited from its tile (the desktop's Problem Images editor)
 function imageLossCaption(im, run, live) {
   const box = el("div", {class: "il-cap", style: "display:none"});
+  const done = el("div", {class: "field-hint il-cap-done"});      // what the last save did, once the editor closes
   const btn = el("button", {class: "btn btn-sm", text: "Edit caption", onclick: async () => {
     if (box.style.display !== "none") { box.style.display = "none"; return; }
     box.style.display = "";
+    done.textContent = "";
     box.replaceChildren(el("div", {class: "field-hint", text: "Loading…"}));
     let r;
     try { r = await api(`/api/runs/caption?id=${encodeURIComponent(run.id)}&key=${encodeURIComponent(im.key)}&ext=${encodeURIComponent(capExt())}&family=${encodeURIComponent(S.family || "")}`); }
@@ -4425,15 +4520,23 @@ function imageLossCaption(im, run, live) {
     const save = el("button", {class: "btn btn-sm btn-primary", text: live ? "Save and queue for re-encode" : "Save caption", onclick: async () => {
       try {
         const res = await api("/api/runs/caption", {id: run.id, key: im.key, caption: ta.value, ext: capExt()});
-        say.textContent = res.queued ? "Saved and queued - the trainer re-encodes it at the next epoch." +
+        // saved: the editor closes, and what happened stays under the button
+        done.textContent = res.queued ? "Saved and queued - the trainer re-encodes it at the next epoch." +
           (res.wrote ? "" : " (The caption file couldn't be written: the run is fixed, a later re-cache uses the old caption.)")
           : "Saved. It's used the next time this folder trains.";
-      } catch (e) { say.textContent = e.message; }
+        box.style.display = "none";
+      } catch (e) { say.textContent = e.message; }          // not saved: the editor stays open with why
     }});
-    box.replaceChildren(ta, el("div", {class: "field-row"}, save), say);
+    // auto-recaption replaced your caption (#244): yours is kept, and Put it back puts it in the box to save
+    const before = r.before ? el("div", {class: "il-cap-before"},
+      el("div", {class: "field-hint", text: "Your caption before auto-recaption:"}),
+      el("div", {class: "il-cap-before-text", text: r.before}),
+      el("button", {class: "btn btn-sm", text: "Put it back", title: "Puts your caption in the box above; Save to use it",
+        onclick: () => { ta.value = r.before; ta.focus(); say.textContent = "Your caption is back in the box: Save to use it."; }})) : null;
+    box.replaceChildren(ta, el("div", {class: "field-row"}, save), say, before);
     ta.focus();
   }});
-  return el("div", {}, btn, box);
+  return el("div", {}, el("div", {class: "il-act-row"}, btn), done, box);
 }
 
 // ---- LoRA Royale: every epoch on one seed, crossfaded (fizgig/web/royale.py; renders on the GPU worker) ----
@@ -4663,6 +4766,11 @@ async function wireRoyaleTravel() {
     }
   }
   $("ryCGo").addEventListener("click", () => rySheet());
+  $("ryCStarred").addEventListener("click", () => {            // #401: one column per starred epoch
+    $("ryCEpochs").value = "starred";
+    if ($("ryCMode").value !== "Every epoch") $("ryCMode").value = "Every epoch";
+    $("ryCEpochs").dispatchEvent(new Event("change", {bubbles: true}));
+  });
   $("ryCSave").addEventListener("click", async () => {
     try { const r = await api("/api/royale/travel/save", {mode: "sheet", out_dir: $("ryOut").value.trim()});
       $("ryCMsg").textContent = `Saved ${r.path}`; } catch (e) { $("ryCMsg").textContent = e.message; }
@@ -4722,6 +4830,8 @@ async function royaleScan() {
   if (!f) { $("ryScan").textContent = ""; return; }
   const r = await api("/api/royale/scan?folder=" + encodeURIComponent(f)).catch(() => ({summary: ""}));
   $("ryScan").textContent = r.summary || "";
+  const n = (r.starred || []).length;              // #401: the epochs starred in the Samples gallery
+  $("ryMaxStarred").textContent = n ? `Starred (${n})` : "Starred";
 }
 
 async function royaleRender() {
@@ -5891,6 +6001,24 @@ function maskShow(r) {
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.";
   $("maskRun").disabled = (sam ? !(r.sam || {}).path : !r.available) || !r.pictures || S.prep.running;
 }
+// Make masks' Stop asks twice, like the training Stop: the first press turns it into "Confirm stop" for 30 s
+const MASK_STOP = {timer: null};
+function maskStopReset() {
+  clearTimeout(MASK_STOP.timer); MASK_STOP.timer = null;
+  $("maskStop").textContent = "Stop"; $("maskStop").title = "";
+}
+function maskStopClick() {
+  if (!MASK_STOP.timer) {
+    $("maskStop").textContent = "Confirm stop";
+    $("maskStop").title = "Click again within 30 s: it finishes the picture it's on and keeps the masks already made";
+    MASK_STOP.timer = setTimeout(maskStopReset, 30000);
+    return;
+  }
+  maskStopReset();
+  $("maskStop").disabled = true;
+  api("/api/masks/stop", {}).catch(() => {}).finally(() => { $("maskStop").disabled = false; });
+  $("maskState").textContent = "Stopping after this picture…";
+}
 async function maskRun() {
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
@@ -6331,6 +6459,8 @@ async function pollPrep() {
       $("maskState").textContent = S.prep.running ? "Making masks on the Fizgig computer: you can leave this page." :
         r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see below." : "";
       $("maskRun").disabled = S.prep.running;
+      $("maskStop").style.display = S.prep.running ? "" : "none";
+      if (!S.prep.running) maskStopReset();
     }
     if (was && !S.prep.running) { if (S.prep.masking && S.me) S.me.wantList = true; prepSummary(); loadDatasets(); maskInfo(); S.prep.masking = false; }
   }
@@ -6562,6 +6692,123 @@ function lookMoveAsk() {
       el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => { $("lookConfirm").innerHTML = ""; }}))));
 }
 
+// ---- Find duplicate pictures (web/duplicates.py, @Murf-Code's scan): groups, Keep / Move out, move aside ----
+// marks: auto = every picture but the largest of its group, worked out from the groups at the slider's setting now
+// (so a group's largest is never marked); user = your clicks, which win and are kept when the slider moves
+S.dup = {folder: "", groups: [], auto: new Map(), autoAt: null, user: new Map(), offset: 0, next: null, count: 0, timer: null};
+const dupMarked = (p) => (S.dup.user.has(p) ? S.dup.user.get(p) : !!S.dup.auto.get(p));
+const dupMarkedAll = () => [...new Set([...S.dup.auto.keys(), ...S.dup.user.keys()])].filter(dupMarked);
+function dupStrictSay() {
+  const v = +$("dupStrict").value;
+  $("dupStrictText").textContent = `${v} - ` + (v <= 1 ? "identical-looking only" : v <= 5 ? "close copies" +
+    (v === 4 ? " (the usual)" : "") : v <= 10 ? "looser: check each group" : "very loose: expect pictures that only look similar");
+}
+function dupReset() {
+  Object.assign(S.dup, {folder: S.imageFolder, groups: [], auto: new Map(), autoAt: null, user: new Map(), offset: 0,
+    next: null, count: 0});
+  $("dupGroups").innerHTML = ""; $("dupTools").style.display = "none"; $("dupPages").style.display = "none";
+  $("dupConfirm").innerHTML = "";
+}
+async function dupScan() {
+  if (!S.imageFolder) { $("dupStatus").textContent = "Choose the training folder on the Start tab first."; return; }
+  dupReset();
+  $("dupScan").disabled = true;
+  try {
+    await api("/api/dupes/scan", {folder: S.imageFolder});
+    $("dupStatus").textContent = "Scanning…";
+    dupPoll();
+  } catch (e) { $("dupStatus").textContent = e.message; $("dupScan").disabled = false; }
+}
+async function dupPoll() {
+  clearTimeout(S.dup.timer);
+  const r = await api("/api/dupes/status", {folder: S.dup.folder, strictness: +$("dupStrict").value, offset: 0}).catch((e) => ({stage: "error", error: e.message}));
+  if (r.stage === "scanning" || r.stage === "matching") {
+    $("dupStatus").textContent = r.stage === "matching" ? "Comparing the pictures…" : `Reading pictures: ${r.processed || 0} of ${r.total || 0}…`;
+    S.dup.timer = setTimeout(dupPoll, 700);
+    return;
+  }
+  $("dupScan").disabled = false;
+  if (r.stage === "error") { $("dupStatus").textContent = `The scan stopped: ${r.error || "unknown error"}`; return; }
+  dupShow(r);
+}
+async function dupLoad(offset) {
+  if (!S.dup.folder) return;
+  const r = await api("/api/dupes/status", {folder: S.dup.folder, strictness: +$("dupStrict").value, offset}).catch(() => null);
+  if (r && r.stage === "done") dupShow(r);
+}
+function dupShow(r) {
+  Object.assign(S.dup, {groups: r.groups || [], offset: r.offset || 0, next: r.next_offset, count: r.group_count || 0});
+  if (S.dup.autoAt !== r.strictness) { S.dup.auto = new Map(); S.dup.autoAt = r.strictness; }   // regrouped: afresh
+  for (const g of S.dup.groups) {
+    const big = dupLargest(g);
+    for (const it of g.items) S.dup.auto.set(it.path, it.path !== big.path);
+  }
+  const fails = (r.failures || []).length ? ` ${r.failures.length} picture(s) couldn't be read.` : "";
+  $("dupStatus").textContent = (S.dup.count ? `${S.dup.count} group(s) of matching pictures among ${r.scanned} scanned.` :
+    `No duplicates at this setting among ${r.scanned} pictures.`) + (r.truncated ? " Too many matches: showing the closest; lower How alike." : "") + fails;
+  dupRender();
+}
+// a group's largest picture (most pixels; the first of equals)
+const dupLargest = (g) => g.items.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a), g.items[0]);
+function dupRender() {
+  const host = $("dupGroups");
+  host.innerHTML = "";
+  $("dupTools").style.display = S.dup.count ? "" : "none";
+  const n = dupMarkedAll().length;
+  $("dupCount").textContent = n ? `${n} marked` : "";
+  $("dupMove").disabled = !n;
+  const pages = Math.ceil(S.dup.count / 24);
+  $("dupPages").style.display = pages > 1 ? "" : "none";
+  $("dupPageInfo").textContent = `Groups ${S.dup.offset + 1}-${Math.min(S.dup.count, S.dup.offset + 24)} of ${S.dup.count}`;
+  $("dupPrev").disabled = S.dup.offset === 0; $("dupNext").disabled = S.dup.next == null;
+  for (const g of S.dup.groups) {
+    const grid = el("div", {class: "look-grid"});
+    const big = dupLargest(g);
+    for (const it of g.items) {
+      const marked = dupMarked(it.path);
+      grid.append(el("button", {class: "look-tile" + (marked ? " marked" : ""), title: it.path,
+        onclick: () => { S.dup.user.set(it.path, !dupMarked(it.path)); dupRender(); }},
+        el("img", {loading: "lazy", src: thumbOf(it.path), alt: ""}),
+        el("span", {class: "look-name", text: it.name}),
+        el("span", {class: "look-verdict", text: `${it.width}×${it.height}` + (it.path === big.path ? " · largest" : "")}),
+        el("span", {class: "look-mark", text: marked ? "✕ marked to move out" : ""})));
+    }
+    host.append(el("div", {class: "field-hint", style: "margin-top:12px",
+      text: `${g.count} pictures · ` + (g.identical ? "identical-looking" : `differ by up to ${g.distance} of 16`) +
+        " · all but the largest marked: click one to change it"}), grid);
+  }
+}
+function dupMoveAsk() {
+  const marked = dupMarkedAll(), n = marked.length;
+  if (!n) return;
+  const sep = S.dup.folder.includes("\\") ? "\\" : "/";
+  $("dupConfirm").replaceChildren(el("div", {class: "run-delete"},
+    el("div", {class: "field-hint", text: `Move ${n} picture(s), with their captions and masks, out of the dataset to ` +
+      `${S.dup.folder}${sep}excluded_duplicates? Nothing is deleted: move them back to put them in again.`}),
+    el("div", {class: "field-row"},
+      el("button", {class: "btn btn-sm btn-danger", text: "Move", onclick: async (ev) => {
+        ev.currentTarget.disabled = true;
+        try {
+          const r = await api("/api/dupes/move", {folder: S.dup.folder, paths: marked, ext: capExt(), strictness: +$("dupStrict").value});
+          S.dup.auto = new Map(); S.dup.autoAt = null; S.dup.user = new Map();
+          $("dupConfirm").innerHTML = "";
+          await dupLoad(0);
+          $("dupStatus").textContent = `Moved ${r.moved} picture(s) to ${r.dest}.` + (r.errors.length ? " " + r.errors.join(" ") : "");
+          loadDatasets();
+        } catch (e) { $("dupConfirm").replaceChildren(el("div", {class: "problems", text: e.message})); }
+      }}),
+      el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => { $("dupConfirm").innerHTML = ""; }}))));
+}
+function dupWire() {
+  dupStrictSay();
+  let t = null;
+  $("dupStrict").addEventListener("input", () => { dupStrictSay(); clearTimeout(t); t = setTimeout(() => dupLoad(0), 250); });
+  $("dupScan").addEventListener("click", dupScan);
+  $("dupMove").addEventListener("click", dupMoveAsk);
+  $("dupPrev").addEventListener("click", () => dupLoad(Math.max(0, S.dup.offset - 24)));
+  $("dupNext").addEventListener("click", () => { if (S.dup.next != null) dupLoad(S.dup.next); });
+}
+
 // Save preset: a name, then saved for this model in the desktop's format (asks before replacing one)
 function presetSaveOpen() {
   const host = $("presetSaveRow");
@@ -6596,11 +6843,13 @@ function wirePrep() {
   document.querySelectorAll('input[name="prepMode"], input[name="prepReplace"]').forEach((r) =>
     r.addEventListener("change", () => { prepSummary(); savePrepSoon(); }));
   for (const id of ["prepMp", "prepFace", "prepPadding", "prepMinFace", "prepCropsOnly"]) $(id).addEventListener("change", () => { prepSummary(); savePrepSoon(); });
+  $("maskStop").addEventListener("click", maskStopClick);
   $("prepRun").addEventListener("click", prepRun);
   $("maskRun").addEventListener("click", maskRun);
   meWire();
   $("prepTest").addEventListener("click", prepTest);
   faceSettingsWire();
+  dupWire();
   $("lookPick").addEventListener("click", lookPickOpen);
   $("lookScan").addEventListener("click", lookScan);
   $("lookSuggest").addEventListener("click", lookSuggest);
@@ -6914,6 +7163,8 @@ function studioKind(L, sv) {
   studioLenOther();
   S.st.kf = h3.kf || {};
   S.st.kfRect = h3.kfRect || {};
+  S.st.kfFree = h3.kfFree || {};                         // a reference cropped free: its box used as drawn
+  S.st.kfSnap = h3.kfSnap !== false;                     // Clip shape from the photo: on unless turned off
   studioClipNote();
   studioSlots();
 }
@@ -6933,22 +7184,41 @@ function studioSlots() {
   const fs = S.st.layout.video.frame_slots || ["first", "last"];
   const slots = ref ? [["ref1", "Reference 1"], ["ref2", "Reference 2"]] :
     [["first", "First frame"], ["last", "Last frame"]].filter(([s]) => fs.includes(s));
+  const shows = {};
+  if (!ref) {
+    const tick = el("input", {type: "checkbox"});
+    tick.checked = S.st.kfSnap !== false;
+    tick.addEventListener("change", () => { S.st.kfSnap = tick.checked; studioH3Remember(); });
+    host.append(el("div", {class: "field-row"}, el("label", {class: "checkbox-label", title: "Picking a photo sets " +
+      "Width and Height to its aspect, so the crop takes the whole photo: the sizes in the list that make it, as close " +
+      "to the current size as they can without making it smaller. With a first and a last frame of different " +
+      "aspects, nothing changes. For a shape of your own, tick Free crop in the crop window."},
+      tick, " Set aspect from photo")));
+  }
   for (const [slot, label] of slots) {
     const input = el("input", {type: "text", class: "w-path", value: (S.st.kf[slot] || ""), placeholder: "a photo (optional)"});
     const thumb = el("canvas", {width: 1, height: 1});
     const info = el("span", {class: "field-hint"});
     const show = () => {
-      const p = S.st.kf[slot], r = S.st.kfRect[slot];
+      const free = !!(S.st.kfFree || {})[slot];
+      const p = S.st.kf[slot], r = free ? S.st.kfRect[slot] : stFitRect(S.st.kfRect[slot], Number($("stH3W").value) / Number($("stH3H").value));
       input.value = p || "";
       info.textContent = p && r ? `crop ${r[2] - r[0]}×${r[3] - r[1]}` : "";
       studioSlotThumb(thumb, p, r);
     };
+    shows[slot] = show;
+    S.st.kfShows = shows;                               // Width / Height changes redraw the thumbnails
     // a new photo: place its crop (Cancel keeps what was there); Re-crop moves the box of the one there
-    const set = (p) => {
-      if (!p) { delete S.st.kf[slot]; delete S.st.kfRect[slot]; show(); studioH3Remember(); studioPending(); return; }
-      studioCrop(p, p === S.st.kf[slot] ? S.st.kfRect[slot] : null, (rect) => {
+    const set = async (p) => {
+      if (!p) { delete S.st.kf[slot]; delete S.st.kfRect[slot]; delete (S.st.kfFree || {})[slot]; show(); studioH3Remember(); studioPending(); return; }
+      const undo = !ref && S.st.kfSnap !== false && p !== S.st.kf[slot] ? await studioFrameShape(slot, p, shows) : null;
+      const again = p === S.st.kf[slot];
+      studioCrop(p, again ? S.st.kfRect[slot] : null, (rect, free) => {
+        S.st.kfFree = S.st.kfFree || {};
+        if (free) S.st.kfFree[slot] = true; else delete S.st.kfFree[slot];
         S.st.kf[slot] = p; S.st.kfRect[slot] = rect; show(); studioH3Remember(); studioPending();
-      }, show);
+      }, () => { if (undo) undo(); show(); },
+      ref ? {freeShape: true, freeKeep: true, freeNow: again && !!(S.st.kfFree || {})[slot]} : {freeShape: true, reshaped: () => studioRecentre(slot === "first" ? "last" : "first", shows)});
     };
     input.addEventListener("change", () => set(input.value.trim()));
     const up = uploadButton({kind: "path", key: "STUDIO_" + slot}, input, set);
@@ -6963,6 +7233,93 @@ function studioSlots() {
 }
 
 const mediaUrl = (p) => `/api/media?path=${encodeURIComponent(p)}&t=${encodeURIComponent(TOKEN)}`;
+
+// Width and height to the shape x:y: of the sizes on offer, the pairs closest to that shape (within 1% counts as the
+// same), then the one whose longer side is nearest the current one, not below it where one can be - keeping the
+// longer side can't always make the shape (16:9 from 768 needs 432); portrait says which side is the long one
+function stShapePick(wId, hId, x, y, portrait) {
+  // [width, height] the rule above picks, without setting anything (null: no sizes)
+  const long = Math.max(Number($(wId).value), Number($(hId).value)), r = Math.max(x, y) / Math.min(x, y);
+  const sizes = [...$(wId).options].map((o) => Number(o.value)).filter((n) => n > 0);
+  const pairs = [];
+  for (const L of sizes) for (const s of sizes) if (s <= L) pairs.push({L, s, err: Math.abs(Math.log(L / s / r)), dist: Math.abs(L - long)});
+  if (!pairs.length) return null;
+  const low = Math.min(...pairs.map((p) => p.err)), near = pairs.filter((p) => p.err <= low + 0.01);
+  const up = near.filter((p) => p.L >= long);         // the clip doesn't get smaller when a size that big makes it
+  const best = (up.length ? up : near).reduce((a, b) => (b.dist < a.dist ? b : a));
+  return portrait ? [best.s, best.L] : [best.L, best.s];
+}
+
+function stShapeTo(wId, hId, x, y, portrait) {
+  const p = stShapePick(wId, hId, x, y, portrait);
+  if (!p) return;
+  $(wId).value = String(p[0]); $(hId).value = String(p[1]);
+  for (const id of [wId, hId]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+}
+
+async function studioRecentre(slot, shows) {
+  // a frame's crop, made for another shape, re-centred on the clip's Width x Height (Free crop changed them)
+  const p = S.st.kf[slot];
+  if (!p) return;
+  const dims = await new Promise((ok) => {
+    const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = mediaUrl(p);
+  });
+  if (!dims) return;
+  const [pw, ph] = dims, a = Number($("stH3W").value) / Number($("stH3H").value), bw = pw / ph >= a ? ph * a : pw, bh = bw / a;
+  S.st.kfRect[slot] = [(pw - bw) / 2, (ph - bh) / 2, (pw + bw) / 2, (ph + bh) / 2].map(Math.round);
+  if (shows[slot]) shows[slot]();
+  studioH3Remember();
+}
+
+async function studioFrameShape(slot, path, shows) {
+  // Clip shape from the photo: Width and Height take the new photo's shape, unless the other frame holds a photo of
+  // another shape (then nothing changes). The other frame's crop, made for the old shape, is re-centred on the new.
+  // Returns what puts it all back (the crop window's Cancel), or null when nothing changed.
+  const size = (p) => new Promise((ok) => {
+    const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = mediaUrl(p);
+  });
+  const other = slot === "first" ? "last" : "first";
+  const mine = await size(path);
+  if (!mine) return null;
+  const theirs = S.st.kf[other] ? await size(S.st.kf[other]) : null;
+  if (S.st.kf[other] && (!theirs || Math.abs((mine[0] / mine[1]) / (theirs[0] / theirs[1]) - 1) > 0.02)) return null;
+  const was = [$("stH3W").value, $("stH3H").value], wasRect = S.st.kfRect[other];
+  stShapeTo("stH3W", "stH3H", mine[0], mine[1], mine[1] > mine[0]);
+  const W = Number($("stH3W").value), H = Number($("stH3H").value);
+  if ([W, H].join() === was.join()) return null;
+  $("stStatus").textContent = `Clip set to ${W}×${H}, the shape of the photo.`;
+  if (theirs) {
+    const [pw, ph] = theirs, a = W / H, bw = pw / ph >= a ? ph * a : pw, bh = bw / a;
+    S.st.kfRect[other] = [(pw - bw) / 2, (ph - bh) / 2, (pw + bw) / 2, (ph + bh) / 2].map(Math.round);
+    if (shows[other]) shows[other]();
+  }
+  studioH3Remember();
+  return () => {
+    $("stH3W").value = was[0]; $("stH3H").value = was[1];
+    for (const id of ["stH3W", "stH3H"]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+    if (theirs) { S.st.kfRect[other] = wasRect; if (shows[other]) shows[other](); }
+    $("stStatus").textContent = "";
+    studioH3Remember();
+  };
+}
+
+function stRefCanvas(w, h, W, H) {
+  // the size a Ref2V reference is rendered at (minimax/reference.py reference_canvas "match"): scaled down to the
+  // clip's area, never up, each side to a multiple of 32
+  const k = Math.min(1, Math.sqrt((W * H) / (w * h)));
+  return [Math.max(32, Math.round(w * k / 32) * 32), Math.max(32, Math.round(h * k / 32) * 32)];
+}
+
+function stFitRect(r, a) {
+  // a crop placed for another shape: the largest box of shape a centred inside it - what the render uses (the
+  // worker's _centre_crop), so the thumbnail and the crop window show the frame the clip gets
+  if (!r) return r;
+  const w = r[2] - r[0], h = r[3] - r[1];
+  if (!(w > 0 && h > 0 && a > 0)) return r;
+  if (w / h > a) { const cw = Math.round(h * a), x0 = r[0] + Math.floor((w - cw) / 2); return [x0, r[1], x0 + cw, r[3]]; }
+  const ch = Math.round(w / a), y0 = r[1] + Math.floor((h - ch) / 2);
+  return [r[0], y0, r[2], y0 + ch];
+}
 
 function studioSlotThumb(cv, path, rect) {
   // the slot's thumbnail: the crop itself, as the desktop shows it
@@ -6982,9 +7339,28 @@ function studioCrop(path, initial, ok, cancel, opt) {
   // the desktop's crop window: the photo fitted, a box locked to the clip's shape (W x H) - drag to move, drag a
   // corner to resize. ok([x0, y0, x1, y1] in the photo's pixels); cancel() leaves things as they were.
   // opt (Upscale's own video): {url: the picture shown, W, H: the shape, sw, sh: the size the box is measured in,
-  // fit(w, h): the size a box that large is made at - given, a corner changes the box's shape as well as its size}
+  // fit(w, h): the size a box that large is made at - given, a corner changes the box's shape as well as its size;
+  // freeShape: offers Free crop - the box any shape, and its OK sets the clip's Width and Height to the nearest sizes
+  // for it (the box trimmed to match), then calls reshaped(); freeKeep (a Ref2V reference, which keeps its own shape
+  // at render): the free box is used as drawn, nothing snaps and the clip's size stays - ok(rect, true);
+  // freeNow: open with Free crop on (the reference was cropped free))
   const o = opt || {};
+  const freeTick = $("cropFree");
+  $("cropFreeBox").style.display = o.freeShape ? "" : "none";
+  freeTick.checked = !!o.freeNow;
+  // the shape is locked (the lock beside Aspect): no Free crop, the box still resizes at the clip's shape (a
+  // reference's free crop doesn't change the clip's shape, so the lock leaves it)
+  const locked = !o.freeKeep && $("stH3Lock").getAttribute("aria-pressed") === "true";
+  freeTick.disabled = locked;
+  $("cropFreeBox").classList.toggle("disabled", locked);
+  const fb = $("cropFreeBox");
+  if (!fb.dataset.tip) fb.dataset.tip = fb.title;
+  fb.title = locked ? "The shape is locked (the lock beside Aspect): unlock it to crop to another shape." :
+    o.freeKeep ? "Any shape: the reference is used just as you crop it - part of the photo, at its own shape (the model " +
+    "scales a reference to the clip's area, not its shape). The clip's Width and Height don't change." : fb.dataset.tip;
+  const freeOn = () => !!o.freeShape && !locked && freeTick.checked;
   const W = o.W || Number($("stH3W").value) || 640, H = o.H || Number($("stH3H").value) || 768, aspect = W / H;
+  const freeSize = (r) => stShapePick("stH3W", "stH3H", r[2] - r[0], r[3] - r[1], r[3] - r[1] > r[2] - r[0]) || [W, H];
   const cv = $("cropCanvas"), ctx = cv.getContext("2d"), img = new Image();
   $("cropTitle").textContent = o.title || `Crop to the clip's shape (${W}×${H})`;
   img.onerror = () => { $("stStatus").textContent = "Couldn't open that photo."; if (cancel) cancel(); };
@@ -6997,6 +7373,7 @@ function studioCrop(path, initial, ok, cancel, opt) {
     let box;
     const centre = () => { const bw = dw / dh >= aspect ? dh * aspect : dw, bh = bw / aspect;
       box = {x0: (dw - bw) / 2, y0: (dh - bh) / 2, x1: (dw + bw) / 2, y1: (dh + bh) / 2}; };
+    if (initial && !o.fit && !o.freeNow) initial = stFitRect(initial, aspect);     // placed for another shape: the box the clip gets
     if (initial) box = {x0: initial[0] * scale, y0: initial[1] * scale, x1: initial[2] * scale, y1: initial[3] * scale};
     else centre();
     const src = () => [box.x0, box.y0, box.x1, box.y1].map((v, i) => Math.min(i % 2 ? sh : sw, Math.max(0, Math.round(v / scale))));
@@ -7010,7 +7387,8 @@ function studioCrop(path, initial, ok, cancel, opt) {
       for (const [hx, hy] of [[box.x0, box.y0], [box.x1, box.y0], [box.x0, box.y1], [box.x1, box.y1]])
         ctx.fillRect(hx - HANDLE, hy - HANDLE, HANDLE * 2, HANDLE * 2);
       const r = src();
-      const to = o.fit ? o.fit(r[2] - r[0], r[3] - r[1]) : [W, H];
+      const to = o.fit ? o.fit(r[2] - r[0], r[3] - r[1]) : freeOn() && o.freeKeep ? stRefCanvas(r[2] - r[0], r[3] - r[1], W, H) :
+        freeOn() ? freeSize(r) : [W, H];
       $("cropSize").textContent = `crop ${r[2] - r[0]}×${r[3] - r[1]} of ${sw}×${sh} → ${to[0]}×${to[1]}`;
     };
     const at = (e) => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) * dw / b.width, (e.clientY - b.top) * dh / b.height]; };
@@ -7037,8 +7415,13 @@ function studioCrop(path, initial, ok, cancel, opt) {
         const ax = east ? box.x0 : box.x1, ay = south ? box.y0 : box.y1;
         let w = Math.abs(Math.min(Math.max(x, 0), dw) - ax), h = Math.abs(Math.min(Math.max(y, 0), dh) - ay);
         const maxW = east ? dw - ax : ax, maxH = south ? dh - ay : ay;
-        if (o.fit) { w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h)); }   // any shape
-        else {
+        if (o.fit || (o.freeKeep && freeOn())) { w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h)); }   // any shape
+        else if (freeOn()) {
+          // any shape the size lists can make: the box snaps, as you drag, to the shape of the clip size it will set
+          w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h));
+          const [sw2, sh2] = freeSize([0, 0, w / scale, h / scale]), a = sw2 / sh2;
+          if (w / h > a) w = h * a; else h = w / a;
+        } else {
           w = Math.max(MIN_W, w, h * aspect); h = w / aspect;
           if (w > maxW) { w = maxW; h = w / aspect; }
           if (h > maxH) { h = maxH; w = h * aspect; }
@@ -7048,8 +7431,30 @@ function studioCrop(path, initial, ok, cancel, opt) {
       draw();
     };
     cv.onpointerup = () => { drag = null; };
-    const close = () => { $("cropModal").classList.remove("active"); cv.onpointerdown = cv.onpointermove = cv.onpointerup = null; };
-    $("cropOk").onclick = () => { close(); ok(src()); };
+    // Free crop off again: the box back to the clip's shape, the largest that fits in it, on its centre
+    freeTick.onchange = () => {
+      if (freeTick.checked) { draw(); return; }
+      const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+      let bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+      if (bw / bh > aspect) bw = bh * aspect; else bh = bw / aspect;
+      box = {x0: cx - bw / 2, y0: cy - bh / 2, x1: cx + bw / 2, y1: cy + bh / 2};
+      draw();
+    };
+    const close = () => { $("cropModal").classList.remove("active"); cv.onpointerdown = cv.onpointermove = cv.onpointerup = null; freeTick.onchange = null; };
+    $("cropOk").onclick = () => {
+      close();
+      if (!freeOn()) { ok(src()); return; }
+      if (o.freeKeep) { ok(src(), true); return; }
+      // the clip to the nearest sizes for the box's shape, and the box trimmed on its centre to that exact shape
+      const r = src(), [nw, nh] = freeSize(r);
+      $("stH3W").value = String(nw); $("stH3H").value = String(nh);
+      for (const id of ["stH3W", "stH3H"]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+      const a = nw / nh, cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+      let bw = r[2] - r[0], bh = r[3] - r[1];
+      if (bw / bh > a) bw = bh * a; else bh = bw / a;
+      ok([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2].map(Math.round));
+      if (o.reshaped) o.reshaped();
+    };
     $("cropCancel").onclick = $("cropX").onclick = () => { close(); if (cancel) cancel(); };
     $("cropCentre").onclick = () => { centre(); draw(); };
     draw();
@@ -7067,7 +7472,7 @@ function studioH3Remember() {
       h: $("stH3H").value, steps: $("stH3Steps").value, turbo: $("stH3Turbo").value,
       sound: $("stH3Sound").checked, boost: $("stH3Boost").checked, early: $("stH3Early").checked, pieces: $("stH3Pieces").checked, pieceS: $("stH3PieceS").value, loopPrompt: $("stLoopPrompt").value, loopS: $("stLoopS").value,
       up: {w: $("stUpW").value, h: $("stUpH").value, den: $("stUpDen").value, steps: $("stUpSteps").value, sec: $("stUpSec").value, auto: $("stUpAuto").checked, first: $("stUpFirst").checked, last: $("stUpLast").checked, guide: $("stUpGuide").value, guideL: $("stUpGuideL").value, bias: $("stUpBias").value, adv: $("stUpAdv").checked, low: S.st.upLow || 0, ownPrompt: $("stUpOwnPrompt").checked, prompt: $("stUpPrompt").value, which: $("stUpWhich").value, open: $("stUpBox").open, video: S.st.upVideo ? {path: S.st.upVideo.path, rect: S.st.upVideo.rect, a: S.st.upVideo.a, b: S.st.upVideo.b} : null}, kf: S.st.kf,
-      kfRect: S.st.kfRect};
+      kfRect: S.st.kfRect, kfFree: S.st.kfFree || {}, kfSnap: S.st.kfSnap !== false};
     localStorage.setItem(ST_KEY, JSON.stringify(d));
   } catch (e) { /* private window */ }
 }
@@ -7097,7 +7502,8 @@ function studioExtraKind() {
     loop_back: S.st.loopBack || null,
     upscale: V.upscale && (S.st.upNow || S.st.upPrev || $("stUpAuto").checked) ? Object.assign(studioUpscale(V), {now: !!S.st.upNow, preview: S.st.upPrev || 0}) : null,
     negative: $("stNeg").value.trim()},
-    keyframes: slots.filter((s) => S.st.kf[s]).map((s) => ({slot: s, path: S.st.kf[s], rect: S.st.kfRect[s] || null})),
+    keyframes: slots.filter((s) => S.st.kf[s]).map((s) => ({slot: s, path: S.st.kf[s], rect: S.st.kfRect[s] || null,
+      free: !!(S.st.kfFree || {})[s]})),
     ref_mode: ref};
 }
 
@@ -7960,7 +8366,7 @@ function studioSetupData() {
   for (const [id, b] of Object.entries(S.st.blocks || {}))
     blocks[id] = {primary_enabled: b.pe, primary_strength: b.ps, donor_enabled: b.de, donor_strength: b.ds};
   return {fizgig_repair_setup: 1, family: $("stFamily").value, values, blocks,
-    web: {kf: S.st.kf || {}, kfRect: S.st.kfRect || {}, region: S.st.region || null,
+    web: {kf: S.st.kf || {}, kfRect: S.st.kfRect || {}, kfFree: S.st.kfFree || {}, region: S.st.region || null,
       mix: S.st.mix ? {mode: S.st.mix.mode, rows: S.st.mix.rows, upto: $("stMixUpto").value, hist: $("stMixHist").value} : null,
       dmix: S.st.dmix ? {on: S.st.dmix.on, upto: $("stDmixUpto").value, hist: $("stDmixHist").value} : null}};
 }
@@ -8021,7 +8427,7 @@ async function studioSetupApply(d, name) {        // a saved setup, or one read 
     S.st.blocks[id] = {pe: !!b.primary_enabled, ps: Number(b.primary_strength), de: !!b.donor_enabled, ds: Number(b.donor_strength)};
   }
   const w = d.web || {};
-  if (w.kf) { S.st.kf = w.kf; S.st.kfRect = w.kfRect || {}; }
+  if (w.kf) { S.st.kf = w.kf; S.st.kfRect = w.kfRect || {}; S.st.kfFree = w.kfFree || {}; }
   if (S.st.layout && S.st.layout.kind === "video") studioSlots();
   S.st.region = w.region || null;
   studioEq("primary", false, false); studioEq("donor", false, false);
@@ -9001,6 +9407,23 @@ async function studioPoll() {
   catch (e) { console.error("[studio] status poll", e); }
   if ($("tab-studio").classList.contains("active")) S.st.poll = setTimeout(studioPoll, active ? 400 : 2000);
 }
+// a render's state under each picture (Peter, 26 Nov 2026): the status line and bar sit above the output, out of
+// sight while you work the sliders (the output kept in view included), so each pane says so itself
+function studioPaneBusy(st, going) {
+  const p = st.progress, pct = p && p[1] ? ` ${Math.round(100 * p[0] / p[1])}%` : "";
+  const text = st.state === "loading" ? "Loading the model…" :
+    S.st.foreign && st.load_by === "page" ? "Another Studio tab is rendering…" :
+    S.stq && S.stq.job && !st.rendering ? "Rendering a queued job…" : `Rendering…${pct}`;
+  // the Baseline landed first: only the Tweaked one is still coming
+  const baseDone = !!(st.rendering && st.baseline_early && st.baseline_early !== st.shown);
+  for (const [k, on] of [["Base", going && !baseDone], ["Tweak", going], ["Nol", !!st.nolora_busy]]) {
+    const b = $("stBusy" + k);
+    if (!b) continue;
+    b.hidden = !on;
+    if (on) b.lastElementChild.textContent = k === "Nol" && !going ? "Rendering…" : text;
+  }
+}
+
 async function studioPollOnce() {
   const st = await api("/api/studio/status");
   // what was loaded when this tab first looked counts as its own (a page reload finds its own load); any later load
@@ -9016,6 +9439,7 @@ async function studioPollOnce() {
   try { qActive = studioQueueDraw(await api("/api/studio/queue")); } catch (e) { /* an older server */ }
   // Add to queue lines a render up behind something: with nothing rendering and no jobs waiting, Render is the button
   const going = st.rendering || st.state === "loading" || st.worker_busy || !!(S.stq && S.stq.job);
+  studioPaneBusy(st, going);
   $("stQAdd").disabled = !(going || (S.stq && S.stq.left));
   $("stStart").disabled = going;                      // one at a time: Add to queue lines the next one up
   // Continue, Loop back and Upscale work on the clip in the Tweaked pane: they wait for the render going now (a
@@ -9162,6 +9586,11 @@ async function studioPollOnce() {
     $("stReport").href = `/api/studio/report?t=${encodeURIComponent(TOKEN)}`;
   }
   if (st.saved && st.saved.out !== S.st.savedShown) { S.st.savedShown = st.saved.out; studioSavedSay(st.saved); }
+  const se = st.save_error;                    // a save that failed says so in its card, not "Saving…" for ever (#413)
+  if (se && se.n !== S.st.saveErrShown) {
+    S.st.saveErrShown = se.n;
+    $("stSaveMsg").replaceChildren(el("div", {class: "problems", text: `Couldn't save: ${se.msg}`}));
+  }
   const said = st.out_said ? JSON.stringify(st.out_said) : "";      // Save every render's latest files
   if (said && said !== S.st.outSaid) {
     S.st.outSaid = said;
@@ -9219,6 +9648,9 @@ function studioSavedSay(sv) {
   if (s.keys_in != null) lines.push(`Keys: ${s.keys_in} → ${s.keys_out}`);
   for (const [k, t] of [["dropped_blocks", "Dropped blocks"], ["rescaled_blocks", "Rescaled blocks"], ["blended_blocks", "Donor-blended blocks"]])
     if (s[k] && s[k].length) lines.push(`${t} (${s[k].length}): ${s[k].join(", ")}`);
+  const mr = s.mix_rank;
+  if (mr && mr.from > mr.to)
+    lines.push(`The mix saved at rank ${mr.to} (its files together: ${mr.from}), ${(100 * mr.kept).toFixed(2)}% of it kept.`);
   if (s.use_at != null) lines.push(`Use it at strength ${s.use_at}.`);
   $("stSaveMsg").replaceChildren(el("pre", {class: "field-hint st-saved", text: lines.join("\n")}));
 }
@@ -9397,6 +9829,7 @@ function wireStudio() {
       if (id === "stUpAuto" || $("stUpAuto").checked) studioPending();
     });
   for (const id of ["stH3W", "stH3H"]) $(id).addEventListener("change", studioUpSummary);
+  for (const id of ["stH3W", "stH3H"]) $(id).addEventListener("change", () => Object.values(S.st.kfShows || {}).forEach((f) => f()));
   // Upscale's own video: its row (a path, Choose, Upload, Clear), its Size, Crop, and the From / to boxes and sliders
   {
     const input = el("input", {type: "text", class: "w-path", id: "stUpVideoPath", placeholder: "a video file (optional)"});
@@ -9583,11 +10016,7 @@ function wireStudio() {
       const [x, y] = $(a).value.split(":").map(Number);
       $(a).value = "";
       if (!x || !y) return;
-      const W = Number($(w).value), H = Number($(h).value), long = Math.max(W, H), want = long * y / x;
-      const sizes = [...$(w).options].map((o) => Number(o.value)).filter((n) => n > 0);
-      const short = sizes.reduce((best, n) => (Math.abs(n - want) < Math.abs(best - want) ? n : best), sizes[0]);
-      $(w).value = String(H > W ? short : long); $(h).value = String(H > W ? long : short);
-      for (const id of [w, h]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+      stShapeTo(w, h, x, y, Number($(h).value) > Number($(w).value));
     });
   for (const [b, w, h] of [["stSwap", "stW", "stH"], ["stH3Swap", "stH3W", "stH3H"]])
     $(b).addEventListener("click", () => {
@@ -9595,6 +10024,32 @@ function wireStudio() {
       $(w).value = $(h).value; $(h).value = a;
       for (const id of [w, h]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
     });
+  // the lock: picking a width (or height) moves the other to the size nearest the locked shape. The shape is taken
+  // when locking and again whenever both change at once (Aspect, swap, a photo, Free crop - their change events are
+  // not the user's), never from the snapped pair, so it doesn't drift
+  for (const [b, w, h] of [["stLock", "stW", "stH"], ["stH3Lock", "stH3W", "stH3H"]]) {
+    let shape = 0, busy = false;
+    const take = () => { shape = Number($(w).value) / Number($(h).value) || 0; };
+    $(b).addEventListener("click", () => {
+      const on = $(b).getAttribute("aria-pressed") !== "true";
+      $(b).setAttribute("aria-pressed", String(on)); $(b).textContent = on ? "🔒" : "🔓";
+      $(b).classList.toggle("active", on);
+      if (on) take();
+    });
+    for (const [mine, other] of [[w, h], [h, w]])
+      $(mine).addEventListener("change", (e) => {
+        if (busy || $(b).getAttribute("aria-pressed") !== "true") return;
+        if (!e.isTrusted) { take(); return; }
+        const want = mine === w ? Number($(w).value) / shape : Number($(h).value) * shape;
+        const sizes = [...$(other).options].map((o) => Number(o.value)).filter((n) => n > 0);
+        if (!shape || !sizes.length) return;
+        const pick = sizes.reduce((a, c) => (Math.abs(Math.log(c / want)) < Math.abs(Math.log(a / want)) ? c : a));
+        if (String(pick) === $(other).value) return;
+        $(other).value = String(pick);
+        busy = true;
+        try { $(other).dispatchEvent(new Event("change", {bubbles: true})); } finally { busy = false; }
+      });
+  }
   // the note beside the length follows the two seconds boxes as they are typed in (the box itself moves to the
   // nearest length when it is left)
   for (const id of ["stH3LenS", "stH3PieceS"]) $(id).addEventListener("input", () => studioLenOther());
@@ -9789,7 +10244,7 @@ function capSettings() {
     tokens: $("capTokens").value, overwrite: $("capOverwrite").checked, songWords: $("capSongWords").value,
     skipCjk: $("capSkipCjk").checked, perPage: $("capPerPage").value, concept: $("capConcept").value.trim(),
     threshold: $("capThreshold").value, leaveOut: $("capLeaveOut").value, underscores: $("capUnderscores").checked,
-    extras: (S.capSaved || {}).extras || {}};
+    frames: $("capFrames").value, extras: (S.capSaved || {}).extras || {}};
 }
 // a queued caption job on show (the pill): its settings change here, in memory only, until Save to queue
 const saveCapSoon = debounce(() => { S.capSaved = capSettings(); if (!S.capViewing) api("/api/state", {captions: S.capSaved}).catch(() => {}); }, 600);
@@ -9902,6 +10357,7 @@ async function loadCaptionOptions() {
   if (saved.perPage) { $("capPerPage").value = saved.perPage; CAP_PAGE = Number(saved.perPage) || 12; }
   fillTasks(saved.task);
   if (saved.tokens) $("capTokens").value = saved.tokens;
+  if (saved.frames) $("capFrames").value = saved.frames;
   if (saved.concept !== undefined) $("capConcept").value = saved.concept;
   if (saved.threshold) $("capThreshold").value = saved.threshold;
   if (saved.leaveOut !== undefined) $("capLeaveOut").value = saved.leaveOut;
@@ -9937,6 +10393,8 @@ function capKindRows() {
   show("capTask", d.instruction || d.tasks.length);
   show("capTokens", d.kind !== "tags");
   $("capTagRows").style.display = pictures && d.kind === "tags" ? "" : "none";
+  // #351: a captioner that can look at several frames, for a model that trains on clips
+  $("capFramesRow").style.display = media.includes("clip") && (d.frames || 1) > 1 ? "" : "none";
   $("capModelHint").textContent = d.hint || S.cap.hint || "";
   if (o && !qwenOn()) $("capTaskHint").style.display = "none";
   capOwnRows();
@@ -10060,6 +10518,7 @@ function capJobBody(extra = {}) {
   return {family: S.family, folder: capFolder(), model: $("capModel").value, task: $("capTask").value, ext: capExt(),
     instruction: capInstruction(),
     max_tokens: Number($("capTokens").value) || 120,
+    clip_frames: Number($("capFrames").value) || 1,
     threshold: Number($("capThreshold").value) || 0.35, leave_out: $("capLeaveOut").value,
     underscores: $("capUnderscores").checked,
     // Add as another line greys Overwrite out: a static or song caption then writes only the files without one
@@ -10132,9 +10591,11 @@ async function pollCaptions() {
   // Unload while it is still loading too: it ends the load and frees what it took (#366)
   $("capStop").disabled = !busy; $("capUnload").disabled = (busy && st.state !== "loading") || !st.loaded;
   const log = $("capLog");
-  const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
-  log.textContent = st.log.join("\n");
-  if (atEnd) log.scrollTop = log.scrollHeight;
+  if (!selTouches(log)) {   // mid-selection: skip, the next poll brings the whole log again
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+    log.textContent = st.log.join("\n");
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
   if (S.cap.lastState && ["loading", "running", "translating"].includes(S.cap.lastState) && !busy) loadCaptions();   // done: the new captions
   else if (busy && Date.now() - (S.cap.liveAt || 0) > 5000) { S.cap.liveAt = Date.now(); captionsLive(); }
   S.cap.lastState = st.state;
@@ -10168,7 +10629,72 @@ async function loadCaptions() {
     `&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(S.family || "")}`);
   capNormalise(r.items);
   S.cap.items = r.items;                      // the pictures, then the largest detail crops (it.crop: their folder)
+  // the loss watch's verdicts for these pictures, from the run training on this folder or its last run with a log
+  S.cap.loss = await api(`/api/captions/loss?folder=${encodeURIComponent(capFolder())}`).catch(() => ({items: {}}));
+  capLossFilterFill();
   renderCaptions();
+}
+
+// the Loss watch filter (between Sort and View): All pictures, then each verdict the pictures here have, worst
+// first, with its count; greyed out when no run on this folder has a loss log
+function capLossFilterFill() {
+  const sel = $("capLossFilter"), was = sel.value;
+  const counts = {};
+  for (const it of S.cap.items) {
+    const v = ((S.cap.loss || {}).items || {})[capLossKey(it)];
+    if (v) counts[v.verdict || "mid"] = (counts[v.verdict || "mid"] || 0) + 1;
+  }
+  const names = {mid: "normal"};
+  sel.replaceChildren(el("option", {value: "", text: "All pictures"}),
+    ...IL_ORDER.filter((k) => counts[k]).map((k) => el("option", {value: k, text: `${names[k] || k} (${counts[k]})`})));
+  sel.disabled = !Object.keys(counts).length;
+  sel.value = counts[was] ? was : "";
+}
+
+// a card's loss-watch tag: its verdict in the run training on this folder (or the last run here), as the run's
+// per-image loss view shows it; "caption queued" while an edit waits for the next epoch
+function capLossKey(it) {
+  const stem = it.name.replace(/\.[^.]+$/, "");
+  return it.crop ? `fizgig_detail_crops/${stem}` : stem;
+}
+function capLossTag(it) {
+  const L = S.cap.loss || {}, v = (L.items || {})[capLossKey(it)];
+  if (!v) return null;
+  const [col, say] = IL_VERDICTS[v.verdict] || IL_VERDICTS.mid;
+  const run = L.run || {};
+  const from = `${run.live ? "Training now" : "Last run here"}: ${run.lora || "the run"}` +
+    (run.epoch != null ? `, epoch ${run.epoch}` : "");
+  // a mini pill: the verdict's colour as a small square, the words beside it in the card's own text colour
+  const pill = (colour, text, tip) => el("span", {class: "cap-lw-pill", "data-tip": tip},
+    el("span", {class: "cap-lw-sq", style: `background:${colour}`}), el("span", {text}));
+  return el("span", {class: "cap-loss"},
+    pill(col, "Loss watch: " + (v.verdict || "mid") + (v.multiplier != null && v.multiplier !== 1 ? ` ×${v.multiplier}` : ""),
+      `${say}\n${from}`),
+    v.queued ? pill("var(--accent)", "Caption queued", "Waiting for the next epoch, when the trainer re-encodes it") : null);
+}
+// a pill's words on hover: one box for the page, placed under the pill (above it near the window's foot) and kept
+// inside the window, so no card edge cuts it off
+function capLossTip(e) {
+  const pill = e.target.closest && e.target.closest(".cap-lw-pill[data-tip]");
+  let tip = document.getElementById("capLossTip");
+  if (!pill) { if (tip) tip.remove(); return; }
+  if (!tip) { tip = el("div", {class: "cap-lw-tip", id: "capLossTip"}); document.body.append(tip); }
+  tip.textContent = pill.dataset.tip;
+  const r = pill.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  const below = r.bottom + 4 + t.height <= window.innerHeight - 4;
+  tip.style.top = `${below ? r.bottom + 4 : Math.max(4, r.top - 4 - t.height)}px`;
+  tip.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - t.width - 4))}px`;
+}
+
+// what a save says: queued for the run training on this folder (it trains from the next epoch), or just saved
+function capSavedSay(r, it) {
+  if (r && r.queue_error) return `Saved, but not queued for the run: ${r.queue_error}`;
+  if (r && r.queued) {
+    const v = ((S.cap.loss || {}).items || {})[capLossKey(it)];
+    if (v) v.queued = true;
+    return `Saved · trains from the next epoch of ${r.queued}`;
+  }
+  return it.crop ? "Saved, at every crop size" : "Saved";
 }
 
 function renderCaptions() {
@@ -10178,6 +10704,9 @@ function renderCaptions() {
   const q = capQuery();
   const all = S.cap.items;
   let items = q ? all.filter((i) => i.name.toLowerCase().includes(q) || (i.caption || "").toLowerCase().includes(q)) : all;
+  const lf = $("capLossFilter").value;           // the Loss watch filter: one verdict's pictures
+  if (lf) items = items.filter((i) => ((((S.cap.loss || {}).items || {})[capLossKey(i)] || {}).verdict || "mid") === lf &&
+    ((S.cap.loss || {}).items || {})[capLossKey(i)]);
   const sort = $("capSort").value, px = (i) => (i.size ? i.size[0] * i.size[1] : null);
   if (sort !== "name") {                       // by pixel count; songs (no size) go last either way
     items = [...items].sort((a, b) => (px(a) == null) - (px(b) == null) ||
@@ -10197,7 +10726,7 @@ function renderCaptions() {
   if (!multi) $("frEachLine").checked = false;
   capLinesWarn();
   $("captionsSummary").textContent = `${all.length} files${missing ? `, ${missing} without a caption` : ""}` +
-    (q ? ` · ${items.length} match` : "") + (pages > 1 ? ` · page ${S.cap.page + 1} of ${pages}` : "");
+    (q || lf ? ` · ${items.length} match` : "") + (pages > 1 ? ` · page ${S.cap.page + 1} of ${pages}` : "");
   $("capPrev").disabled = S.cap.page === 0; $("capNext").disabled = S.cap.page >= pages - 1;
   host.classList.toggle("captions-as-table", $("capView").value === "table");
   if ($("capView").value === "table") {
@@ -10211,9 +10740,9 @@ function renderCaptions() {
     it._ta = ta;                                 // for the live refresh while captioning runs
     const status = el("span", {class: "field-hint"});
     const saveCap = async () => {
-      await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
+      const r = await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
       it.caption = ta.value;
-      status.textContent = it.crop ? "Saved, at every crop size" : "Saved";
+      status.textContent = capSavedSay(r, it);
     };
     const save = el("button", {class: "btn btn-sm", text: "Save", onclick: saveCap});
     const kind = it.name.split(".").pop().toLowerCase();
@@ -10269,7 +10798,8 @@ function renderCaptions() {
       el("div", {class: "caption-card-title", text: mediaLabel(it) + (it.crop ? " · detail crop" : ""),
         title: it.crop ? "This picture's detail crop (Image Prep's Detail crops), the largest size: its caption is " +
           "copied to the crop at every other size" : ""}),
-      size ? el("div", {class: "field-hint caption-card-size", text: size + (it.mask ? " · has a mask" : "")}) : null, ta,
+      size ? el("div", {class: "field-hint caption-card-size", text: size + (it.mask ? " · has a mask" : "")}) : null,
+      capLossTag(it), ta,
       el("div", {class: "field-row"}, save, recap, speech, maskBtn, remove, status)));
     host.append(card);
   }
@@ -10419,8 +10949,9 @@ function captionsTable(items, ext) {
     const words = el("td", {class: "cap-num", text: String(capWords(it))});
     ta.addEventListener("change", async () => {  // saved when you leave the box, as typed
       try {
-        await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
+        const r = await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
         it.caption = ta.value; words.textContent = String(capWords(it));
+        ta.title = capSavedSay(r, it);
       } catch (e) { ta.title = e.message; }
     });
     const thumb = it.size ? el("img", {class: "cap-thumb", loading: "lazy",
@@ -10507,7 +11038,7 @@ function wireCaptions() {
   });
   $("capOverwrite").addEventListener("change", capLinesWarn);
   for (const id of ["capTrigger", "capTokens", "capOverwrite", "capSongWords", "capSkipCjk", "capThreshold", "capLeaveOut",
-                    "capUnderscores"])
+                    "capUnderscores", "capFrames"])
     $(id).addEventListener("change", saveCapSoon);
   // a trigger word typed here fills auto-recaption's on the Training tab (an empty one leaves it alone)
   $("capTrigger").addEventListener("input", () => {
@@ -10567,6 +11098,10 @@ function wireCaptions() {
   $("frApply").addEventListener("click", held($("frApply"), () => findReplace(true)));
   $("capSearch").addEventListener("input", debounce(() => { S.cap.page = 0; renderCaptions(); }, 250));
   $("capSort").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
+  $("capLossFilter").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
+  $("captionsGrid").addEventListener("mouseover", capLossTip);       // a loss-watch pill's words, on hover
+  $("captionsGrid").addEventListener("mouseleave", capLossTip);
+  window.addEventListener("scroll", () => { const t = $("capLossTip"); if (t) t.remove(); }, true);
   $("capPrev").addEventListener("click", () => { S.cap.page--; renderCaptions(); window.scrollTo(0, 0); });
   $("capNext").addEventListener("click", () => { S.cap.page++; renderCaptions(); });
   const goto = () => {                          // the desktop's Go to page: a number, kept within the pages there are
@@ -10684,9 +11219,14 @@ function rmDrawRows() {
       r.value = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : r.value;
       num.value = r.value.toFixed(2); rng.value = r.value; rmChanged();
     });
+    // the list only offers names matching the box's text, so a click empties it to show every mod (#424);
+    // leaving it empty puts the pick back
     const mod = el("input", {type: "text", class: "w-path rm-mod", list: "rmModList", value: r.mod,
-      placeholder: "type to search the mods", onfocus: (e) => e.target.select()});
+      placeholder: "type to search the mods",
+      onfocus: (e) => { e.target.placeholder = r.mod; e.target.value = ""; },
+      onblur: (e) => { if (!e.target.value.trim()) e.target.value = r.mod; e.target.placeholder = "type to search the mods"; }});
     mod.addEventListener("change", () => {
+      if (!mod.value.trim()) return;
       r.mod = rmResolve(mod.value, r.mod); mod.value = r.mod;
       const mm = S.rm.mods[r.mod];
       info.textContent = mm ? mm.info : r.mod !== S.rm.info.none ? "(mod not in this folder)" : "";
@@ -12727,7 +13267,11 @@ function wire() {
     try { const load = imageLossLoad(id); imageLossPanel(box, await load(), {...S.run, id}, load); }
     catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
   });
-  document.querySelectorAll(".tab-item").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  // Runs & outputs opened from its own tab while a run trains goes to that run (loadRuns reads it after its fetch)
+  document.querySelectorAll(".tab-item").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.tab === "outputs") S.runsToCurrent = true;
+    showTab(b.dataset.tab);
+  }));
   document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.goto)));
   // the sidebar's run opens the run card itself (it sits under the Training form)
   $("sideRun").addEventListener("click", () => setTimeout(() =>

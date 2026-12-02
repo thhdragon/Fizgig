@@ -1462,7 +1462,8 @@ input[type="range"] {
 
 /* a disabled button looks it (Stop with nothing running) */
 .btn:disabled, .btn[disabled] { opacity: 0.4; cursor: default; filter: grayscale(0.6); }
-.btn.disabled { opacity: 0.4; pointer-events: none; }       /* a label-button busy uploading */
+.btn.disabled { opacity: 0.4; pointer-events: none; }
+.checkbox-label.disabled { opacity: 0.45; }       /* a label-button busy uploading */
 /* links on dark cards (licence pages, Create a token) */
 .section-card a:not(.btn), .modal-window a:not(.btn) { color: var(--accent-text); }
 .section-card a:not(.btn):hover { color: var(--accent-text-hover); }
@@ -1986,6 +1987,7 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 .seg .btn:first-child { border-radius: 7px 0 0 7px; }
 .seg .btn:last-child { border-radius: 0 7px 7px 0; }
 .seg .btn.active { background: var(--accent); border-color: var(--accent); color: var(--text-on-color); }
+.btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .gallery.gallery-as-grid { display: block; }
 .prompt-grid-wrap { display: block; overflow-x: auto; }
 .prompt-grid-top { overflow-x: auto; overflow-y: hidden; }
@@ -2112,6 +2114,7 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
   .st-bulk select, .st-bulk input[type="text"], .st-lucky-pill select, .st-lucky-pill input[type="text"] { font-size: 16px; }
 }
 #tab-studio .field-row select.st-small-select { flex: 0 0 auto; width: auto; min-width: 96px; }
+#stW, #stH, #stH3W, #stH3H, #stAspect, #stH3Aspect { width: auto !important; min-width: 0 !important; }   /* as wide as the number */
 #tab-studio .st-inline { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 #tab-studio .st-inline input { width: 64px; flex: 0 0 64px; }
 /* a narrow window: a row's group of controls wraps onto further lines instead of running off the card; a label stays
@@ -2157,6 +2160,8 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
    ran under the box beside it in a 72 px column */
 .st-slot img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: var(--bg-deep); }
 .st-slot .field-row { margin: 0; }
+/* the same length in every slot: a full row let an empty slot's box run on past one with its crop note beside it */
+.st-slot .w-path { flex: 0 1 300px; min-width: 160px; }
 @media (max-width: 760px) { .st-slot { grid-template-columns: 1fr; } .st-slot canvas { justify-self: start; } }
 
 /* Studio: the crop window for H3's first / last frame and reference photos */
@@ -2196,6 +2201,11 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 
 /* Studio (ACE-Step): the section dragged across the Tweaked waveform */
 .st-pane { position: relative; }
+/* a render's state under each picture, so it shows while you're down at the sliders */
+.st-pane-busy { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 4px; padding: 3px 10px;
+  border-radius: 999px; font-size: 12px; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.st-pane-busy[hidden] { display: none; }
+.st-dock .st-pane-busy { flex: none; }
 .st-region { position: absolute; display: none; pointer-events: none; z-index: 1;
   background: color-mix(in srgb, var(--pic-highlight) 25%, transparent); border-left: 2px solid var(--pic-highlight); border-right: 2px solid var(--pic-highlight); }
 .st-pane.audio #stTweak { cursor: crosshair; }
@@ -2239,6 +2249,10 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 .il-tile figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .il-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .il-verdict { color: var(--text-on-color); font-size: 8.5pt; padding: 1px 6px; }
+/* a tile's Edit caption and Edit on the Captions tab: each centred on its own row, a little apart */
+.il-act-row { display: flex; justify-content: center; margin-top: 6px; }
+.il-cap-done { text-align: center; margin-top: 4px; }
+.il-cap-done:empty { display: none; }
 .il-nopic { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; font-size: 9pt;
   color: var(--text-muted); background: var(--bg-deep); text-align: center; padding: 8px; }
 .il-chart { width: 100%; height: 56px; display: block; background: var(--bg-deep); margin-top: 4px; }
@@ -2376,9 +2390,23 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
   border-radius: 50%; width: 22px; height: 22px; text-align: center; line-height: 22px; font-size: 10pt; }
 
 /* per-image loss: a caption fixed from its tile */
+.il-cap-before { margin-top: 6px; }
+.il-cap-before-text { font-size: 12px; color: var(--text-secondary); white-space: pre-wrap; margin: 2px 0 4px; }
 .il-cap-state { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 3px; font-size: 8pt;
   background: var(--warning); color: var(--text-on-light); }
 .il-cap-state.done { background: var(--success); color: var(--text-on-color); }
+/* a Captions card's loss-watch verdict (the run training on the folder, or its last run) */
+.cap-loss { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.cap-lw-pill { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px 2px 5px;
+  border: 1px solid var(--border); border-radius: 999px; font-size: 8.5pt; color: var(--text-primary);
+  background: var(--bg-surface); white-space: nowrap; }
+/* its words, at once on hover, in a box floating over the page (app.js capLossTip): the browser's own title tip
+   doesn't come in the app window, and a box inside the card was cut off by the card's edges */
+.cap-lw-tip { position: fixed; z-index: 1000; max-width: 260px; white-space: pre-line; padding: 6px 8px;
+  border-radius: 6px; background: var(--bg-raised); color: var(--text-primary); border: 1px solid var(--border);
+  font-size: 8.5pt; line-height: 1.35; pointer-events: none;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--shadow) 35%, transparent); }
+.cap-lw-sq { width: 9px; height: 9px; border-radius: 2px; flex: none; }
 .il-cap { margin-top: 6px; }
 .il-cap-text { width: 100%; font: inherit; font-size: 9pt; resize: vertical; }
 
@@ -3250,3 +3278,47 @@ label[title]:has(.tip-mark) { cursor: help; }
 .cap-pref-done { color: var(--success); font-weight: 600; white-space: nowrap; }
 .cap-pref-err { grid-column: 1 / -1; color: var(--warning); }
 @media (max-width: 640px) { .cap-pref-row { grid-template-columns: 1fr auto; } .cap-pref-row > .field-hint:not(.cap-pref-err) { grid-column: 1 / -1; } }
+
+/* Collapsible TRAIN / AFTER navigation headings. Both groups preserve their
+   own state; no tab markup, IDs, or click handlers are altered. */
+.tab-bar-scroller .side-section{
+  display:block;width:100%;flex:0 0 auto;min-width:0;
+}
+.tab-bar-scroller .side-section-items{
+  display:flex;flex-direction:column;align-items:stretch;gap:2px;
+}
+.tab-bar-scroller .side-section:not([open])>.side-section-items{display:none}
+.tab-bar-scroller .side-section-toggle{
+  display:flex;align-items:center;gap:9px;width:100%;
+  list-style:none;cursor:pointer;user-select:none;
+  border-radius:var(--radius-sm);
+  transition:background .14s ease,color .14s ease;
+}
+.tab-bar-scroller .side-section-toggle::-webkit-details-marker{display:none}
+.tab-bar-scroller .side-section-toggle:hover{
+  background:var(--bg-hover);color:var(--text-primary);
+}
+.tab-bar-scroller .side-section-toggle:focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;
+}
+.tab-bar-scroller .side-section-chevron{
+  display:inline-block;width:7px;height:7px;flex:none;
+  border-right:1.7px solid currentColor;border-bottom:1.7px solid currentColor;
+  transform:rotate(-45deg);transition:transform .18s ease;
+}
+.tab-bar-scroller .side-section[open]>.side-section-toggle .side-section-chevron{
+  transform:rotate(45deg);
+}
+@media(max-width:760px){
+  .tab-bar-scroller .side-section-items{
+    flex-direction:row;flex-wrap:wrap;gap:6px;
+  }
+  .tab-bar-scroller .side-section-toggle{padding:8px 12px 5px}
+}
+@media(prefers-reduced-motion:reduce){
+  .tab-bar-scroller .side-section-chevron{transition:none}
+}
+
+/* the logs resize by dragging; app.js remembers the height */
+.console-terminal { resize: vertical; overflow: auto; min-height: 120px; max-height: none; flex-shrink: 0; }
+.console-terminal:empty { height: 0 !important; min-height: 0; resize: none; }
