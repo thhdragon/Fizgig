@@ -149,10 +149,15 @@ class MOSSImageDriver(FamilyDriver):
         from fizgig.moss_image.embedder import MOSSTextEncoder, TOKENIZER_REPO, ensure_chat_template, from_file_wanted
         from transformers import AutoTokenizer
         tok = ensure_chat_template(self.from_pretrained(AutoTokenizer, TOKENIZER_REPO, subfolder="tokenizer"))
-        stream = free_vram_gb() < 18.0
-        # streamed on a computer without the RAM to hold it (16 / 24 GB): read from the file, a layer at a time
+        from_file = from_file_wanted()
+        dev = torch.device(device)
+        integrated = (dev.type == "cuda" and torch.cuda.is_available()
+                      and bool(getattr(torch.cuda.get_device_properties(dev), "is_integrated", False)))
+        stream = free_vram_gb() < 18.0 or (integrated and from_file)
+        # streamed on a computer without the RAM to hold it (16 / 24 / 32 GB) or an APU sharing RAM with VRAM:
+        # read from the file, a layer at a time
         return MOSSTextEncoder(path, device=device, stream=stream, tokenizer=tok,
-                               keep_in_ram=self.keep_text_encoder, from_file=stream and from_file_wanted())
+                               keep_in_ram=self.keep_text_encoder, from_file=stream and from_file)
 
     def text_encoder_gb(self, path):
         """The language model alone once it has loaded (the file also holds the vision tower and heads)."""

@@ -308,7 +308,7 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
             if conf.get("format") != "int8_tensorwise":
                 raise ValueError(f"{base}: unsupported comfy quant format {conf.get('format')!r}")
             q, sc = sd.pop(base + ".weight"), sd.pop(base + ".weight_scale").float().reshape(-1, 1)
-            if want is not None and q.shape[0] > 16384:
+            if q.shape[0] > 16384:
                 # rows decode independently: in pieces, so the embedding (248k rows) doesn't spike ~8 GB of fp32
                 w = torch.empty(q.shape, dtype=dtype)
                 for i in range(0, q.shape[0], 16384):
@@ -340,16 +340,18 @@ def _decode_w4a8(sd, base, conf, dtype):
 
 def from_file_wanted(total_ram_gb=None):
     """Whether a streamed encoder reads its layers from the file at each pass instead of holding the whole file in
-    RAM (about 17 GB): on computers with less than 30 GB (16 and 24 GB), where holding it crashed or leaned on the
-    paging file. The DiT's file is read with plain reads then too (model.read_state_dict). FIZGIG_TE_FROM_FILE=1 / 0
-    forces it either way."""
+    RAM (about 17 GB): on computers with <= 32 GB RAM (16 / 24 / 32 GB, where OS + hardware reservations leave ~30 GB
+    or less) or < 22 GB available RAM, where holding it crashed or leaned on the paging file. The DiT's file is read
+    with plain reads then too (model.read_state_dict). FIZGIG_TE_FROM_FILE=1 / 0 forces it either way."""
     import os
     import psutil
     force = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip()
     if force in ("0", "1"):
         return force == "1"
-    total = psutil.virtual_memory().total / 1024 ** 3 if total_ram_gb is None else total_ram_gb
-    return total < 30.0
+    if total_ram_gb is not None:
+        return total_ram_gb < 32.5
+    vm = psutil.virtual_memory()
+    return (vm.total / 1024 ** 3) < 32.5 or (vm.available / 1024 ** 3) < 22.0
 
 
 STREAM_TOKENS = 1 << 18           # a streamed pass's captions: about 2 GB of bf16 hidden states at width 4096
